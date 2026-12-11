@@ -179,8 +179,10 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
   deletion and counts as all pending (duplicate rather than loss), with a metric and a loud log.
 - **Per-object memory:** an in-memory LRU keyed by (bucket, key), valid for the process lifetime, holds
   `{h8, completed, dlqSent, exactSize}`. It holds at most 10,000 entries by default (configurable, but at least 100
-  and at least `CONCURRENCY` × `MAX_MESSAGES`, or start-up fails); evicting a `completed` entry has the same effect
-  as a restart and is counted in a metric.
+  and at least `CONCURRENCY` × `MAX_MESSAGES`, or start-up fails); the floor only protects entries for messages
+  in progress, not across a retry's backoff. Evictions are counted in a metric by what was lost: a `completed` entry
+  (same effect as a restart), an `exactSize` (the next attempt measures again) or a `dlqSent` (the remainder can be
+  sent to the DLQ again).
   - `NoSuchKey` counts as already done **only** if the entry has `completed` and the same h8. A different h8 is
     `config_conflict`. No entry, or no `completed`, is `object_missing` (possible data loss: high-severity metric,
     DLQ). After a restart this can be a false alarm for an object that was in fact delivered and deleted; the
@@ -324,11 +326,13 @@ The object must outlive every retry and one redrive cycle.
 - The operator declares the lifecycle as `S3_LIFECYCLE_DAYS` (the bridge can't read it). It's always
   required. Start-up and `--check-config` read both queues' attributes, compute H and the minimum, log them, and
   **fail** if the source queue has no redrive policy, its redrive target (`deadLetterTargetArn`) isn't the
-  `DLQ_URL` queue, source retention is below H, DLQ retention − H is below 2 days, or `S3_LIFECYCLE_DAYS` ≤ H + 2
-  days. They warn, with a metric, if `S3_LIFECYCLE_DAYS` is below the full
-  minimum above or DLQ retention is below the 14-day maximum.
+  `DLQ_URL` queue, source retention is below H, DLQ retention − H is below 2 days, or `S3_LIFECYCLE_DAYS` is below
+  DLQ retention + 2 days, so an object always outlives its automatically moved message (this also implies the
+  lifecycle exceeds H + 2 days). They warn, with a metric, if `S3_LIFECYCLE_DAYS` is below the full minimum above or
+  DLQ retention is below the 14-day maximum.
 - `bridge_redrive_by` = `mail.timestamp` + lifecycle − H − 2 days. Messages moved automatically by SQS carry no
-  such attribute; their deadline is the DLQ's own expiry.
+  such attribute; their deadline is the DLQ's own expiry, which the start-up checks keep before the object's
+  expiry.
 - **Worked example:** visibility 5 min, `BACKOFF_CAP` 5 min, `maxReceiveCount` 1000 → H ≈ 3.5 days; with 14-day
   source and DLQ retention the minimum is ≈ 33.5 days, so 45 days is a sensible lifecycle. With the default 15-min
   cap, H ≈ 10.4 days and the minimum ≈ 40.4 days.
@@ -473,11 +477,12 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
 - `/healthz` (liveness) fails when no `ReceiveMessage` call (even an empty one) has succeeded for N minutes (default
   10), including on persistent auth errors. LMTP errors, `tls_policy` included, never fail it (§5.1). `/readyz`
   reports that the process started with a valid config.
-- Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result; DLQ sends by
-  reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS errors and the negotiated group;
-  message size and delivery duration histograms; SQS message age and receive count; verdicts by type and status;
-  last successful poll and delivery timestamps; `config_conflict`, `hold_failed`, unreadable-tag,
-  `object_missing` and completed-entry LRU eviction counters; build info. Labels never carry addresses.
+- Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result (`delivered`,
+  `temp_failed`, `perm_failed`, and `deduped` for indices covered by dedupe, which had no LMTP delivery of their own);
+  DLQ sends by reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS errors and the negotiated
+  group; message size and delivery duration histograms; SQS message age and receive count; verdicts by type and status;
+  last successful poll and delivery timestamps; `config_conflict`, `hold_failed`, unreadable-tag, `object_missing` and
+  LRU eviction counters (by what was lost); build info. Labels never carry addresses.
 - `docs/operations.md` will list recommended alerts: DLQ depth, oldest message age, `object_missing`,
   `config_conflict`, TLS policy (AWS and LMTP) and auth errors.
 
@@ -533,7 +538,7 @@ case without one. Numbers are stable: new cases are appended.
 | 30 | Greeting not 220, or LHLO rejected | Temporary; connection error metric |
 | 31 | Connection dropped after DATA, before every reply | Unreplied recipients are temporary |
 | 32 | Config error at start-up | Exit non-zero with a clear message that cites entries by line or index, never by value |
-| 33 | CR, LF or `<>` in a recipient or `mail.source` (except a whole `mail.source` of `<>`, see §2.2) | DLQ `bad_notification`; no bytes sent to LMTP |
+| 33 | CR, LF, `<` or `>` in a recipient or `mail.source` (except a whole `mail.source` of exactly `<>`, see §2.2) | DLQ `bad_notification`; no bytes sent to LMTP |
 | 34 | Same recipient twice, or two aliases with one target | Delivered once; every covered index tagged delivered (§3.3) |
 | 35 | Two workers receive SNS duplicates of one message | The per-object lock serialises them; the second finds the tags |
 | 36 | Heartbeat fails with an invalid receipt handle | Abort before `.`; no tag, no delete |
@@ -551,8 +556,9 @@ Further cases, to be numbered from 46 as their tests land: verdict `drop` and `d
 receive count; `412` on delete; the `retain` policy; `drop` for unknown recipients; dedupe off; the LRU-loss false
 alarm; CLI flags; region parsing; the metrics contract; health semantics; a log-leak storm; `config_conflict` with
 and without the hold tag; a redrive within one process lifetime reaching the DLQ again; SIZE measurement after
-an under-declared size; DLQ retention below H + 2 days (fail) or below 14 days (warn); a redrive target that isn't
-`DLQ_URL` (fail); an LRU size below its minimum (fail); and the completed-entry LRU eviction metric.
+an under-declared size; DLQ retention below H + 2 days (fail) or below 14 days (warn); `S3_LIFECYCLE_DAYS` below DLQ
+retention + 2 days (fail); a redrive target that isn't `DLQ_URL` (fail); an LRU size below its minimum (fail); the
+LRU eviction metrics; and the `deduped` delivery result.
 
 ## 10. Testing
 
