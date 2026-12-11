@@ -1,12 +1,7 @@
-# Binaries for programs and plugins
-ses2lmtp
-ses2lmtp.exe
-
-# Environment files
+/dist/
+/bin/
+*.test
+*.out
+coverage*.txt
+!/coverage-thresholds.txt
 .env
-
-# IDE and editor files
-.vscode/
-
-# Test coverage
-coverage.out

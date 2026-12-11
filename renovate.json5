@@ -1,0 +1,53 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:best-practices', ':semanticCommits', ':dependencyDashboard'],
+  // The upstream code is reference only and will be deleted.
+  ignorePaths: ['legacy/**'],
+  labels: ['dependencies'],
+  minimumReleaseAge: '3 days',
+  platformAutomerge: true,
+  automergeType: 'pr',
+  postUpdateOptions: ['gomodTidy', 'gomodUpdateImportPaths'],
+  vulnerabilityAlerts: {
+    labels: ['security'],
+    schedule: ['at any time'],
+    minimumReleaseAge: null,
+  },
+  packageRules: [
+    {
+      // 0.x minors can break, so only stable versions automerge (as in :automergeStableNonMajor).
+      matchUpdateTypes: ['patch', 'minor', 'digest', 'pin', 'pinDigest'],
+      matchCurrentVersion: '!/^v?0\\./',
+      automerge: true,
+    },
+    {
+      matchUpdateTypes: ['major'],
+      automerge: false,
+    },
+    {
+      // Workflow pins are gate files (owner approval), so batch them monthly.
+      matchManagers: ['github-actions'],
+      groupName: 'GitHub Actions',
+      schedule: ['* 0-3 1 * *'],
+    },
+    {
+      matchPackageNames: ['github.com/aws/aws-sdk-go-v2{/,}**', 'github.com/aws/smithy-go{/,}**'],
+      groupName: 'aws-sdk-go-v2',
+      schedule: ['* 0-3 * * 1'],
+      // SDK minors have changed behaviour the invariants depend on (S3 checksum defaults):
+      // the owner reads the release notes first.
+      automerge: false,
+    },
+    {
+      // A Go minor (1.27 -> 1.28) gets its own PR; toolchain patches follow the normal rules.
+      matchDatasources: ['golang-version'],
+      separateMinorPatch: true,
+    },
+    {
+      // Go minors can change crypto/tls defaults (invariant 6), so the owner reviews them.
+      matchDatasources: ['golang-version'],
+      matchUpdateTypes: ['minor'],
+      automerge: false,
+    },
+  ],
+}

@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# Apply or check the GitHub settings declared in .github/repo-settings.json
+# Idempotent. Needs gh (authenticated with repo admin) and jq.
+#
+# Run it only from a clean checkout of origin/main. It runs with an admin token,
+# so a copy from a PR branch could do anything that token can.
+#
+#   scripts/repo-settings            apply, then verify (exit 1 if anything still differs)
+#   scripts/repo-settings --check    report drift only (exit 1 on drift); changes nothing
+#
+# Never deletes anything it doesn't manage: extra labels are left alone; extra
+# environments, rulesets and branch policies are reported as drift.
+set -euo pipefail
+
+mode=apply
+if [[ "${1:-}" == "--check" ]]; then mode=check; shift; fi
+if [[ $# -gt 1 || "${1:-}" == -* ]]; then
+  echo "usage: $0 [--check] [settings.json]" >&2; exit 2
+fi
+cfg=${1:-"$(dirname "$0")/../.github/repo-settings.json"}
+[[ -r "$cfg" ]] || { echo "cannot read $cfg" >&2; exit 2; }
+for tool in gh jq; do command -v "$tool" >/dev/null || { echo "need $tool" >&2; exit 2; }; done
+
+jq -e '(.settings|type)=="object" and (.toggles|type)=="object" and (.actions|type)=="object"
+       and (.labels|type)=="array" and (.environments|type)=="object" and (.rulesets|type)=="array"' "$cfg" >/dev/null \
+  || { echo "$cfg: missing or mistyped section" >&2; exit 2; }
+repo=$(jq -er '.repo | select(test("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$"))' "$cfg")
+drift=0
+
+# subset(d; l): every key in d has an equal value in l (recursively); arrays
+# must match element-for-element. Keys only in l are ignored.
+# shellcheck disable=SC2016  # jq program, not shell
+JQ_SUBSET='def subset($d; $l):
+  if ($d|type) == "object" then ($l|type) == "object" and all($d|keys[]; . as $k | subset($d[$k]; $l[$k]))
+  elif ($d|type) == "array" then ($l|type) == "array" and ($d|length) == ($l|length)
+    and all(range(0; $d|length); . as $i | subset($d[$i]; $l[$i]))
+  else $d == $l end;'
+
+subset() { # desired-json live-json
+  jq -en --argjson d "$1" --argjson l "$2" "$JQ_SUBSET subset(\$d; \$l)" >/dev/null
+}
+
+# step NAME OK_BOOL APPLY_FN...: report drift; in apply mode, run the fixer.
+step() {
+  local name=$1 ok=$2; shift 2
+  if [[ "$ok" == true ]]; then echo "ok      $name"; return; fi
+  if [[ $mode == check ]]; then echo "DRIFT   $name"; drift=1; return; fi
+  echo "apply   $name"; "$@"
+}
+
+api() { gh api -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+put_json() { local method=$1 path=$2 body=$3; api -X "$method" "$path" --input - <<<"$body" >/dev/null; }
+is() { if "$@"; then echo true; else echo false; fi; }
+same_json() { jq -en --argjson a "$1" --argjson b "$2" '$a == $b' >/dev/null; }
+manual() { printf 'MANUAL  %q\n' "$*"; drift=1; }  # drift this script won't fix
+
+# --- preflight --------------------------------------------------------------
+if [[ $mode == apply && "$(api "repos/$repo" --jq .permissions.admin)" != true ]]; then
+  echo "gh user is not an admin of $repo" >&2; exit 2
+fi
+
+# --- repository settings ----------------------------------------------------
+want=$(jq -c .settings "$cfg")
+step "repo settings" "$(is subset "$want" "$(api "repos/$repo")")" \
+  put_json PATCH "repos/$repo" "$want"
+
+# --- on/off security features (GET shape differs per endpoint) --------------
+toggle_state() {
+  case $1 in
+    vulnerability-alerts) api "repos/$repo/$1" --silent 2>/dev/null && echo true || echo false ;;
+    *) api "repos/$repo/$1" --jq .enabled ;;
+  esac
+}
+toggle_set() { if [[ $2 == true ]]; then api -X PUT "repos/$repo/$1" --silent; else api -X DELETE "repos/$repo/$1" --silent; fi; }
+while IFS=$'\t' read -r name want; do
+  step "$name=$want" "$(is test "$(toggle_state "$name")" == "$want")" toggle_set "$name" "$want"
+done < <(jq -r '.toggles | to_entries[] | [.key, (.value|tostring)] | @tsv' "$cfg")
+
+# --- actions ----------------------------------------------------------------
+# Token and fork policy first, so Actions is never enabled with weaker settings.
+for pair in workflow:actions/permissions/workflow \
+            fork_pr_contributor_approval:actions/permissions/fork-pr-contributor-approval \
+            permissions:actions/permissions; do
+  key=${pair%%:*} path=repos/$repo/${pair#*:}
+  want=$(jq -c ".actions.$key" "$cfg")
+  step "actions $key" "$(is subset "$want" "$(api "$path")")" put_json PUT "$path" "$want"
+done
+
+# --- labels -----------------------------------------------------------------
+while read -r want; do
+  name=$(jq -r .name <<<"$want")
+  if ! live=$(api "repos/$repo/labels/$name" 2>/dev/null); then
+    step "label $name" false put_json POST "repos/$repo/labels" "$want"
+  else
+    step "label $name" "$(is subset "$want" "$live")" put_json PATCH "repos/$repo/labels/$name" "$want"
+  fi
+done < <(jq -c '.labels[]' "$cfg")
+
+# --- environments -----------------------------------------------------------
+# Normalised form compared exactly: admins can't bypass, custom branch policies,
+# no wait timer, exact reviewer set, exact branch-policy set.
+env_live() {
+  local env=$1 live branches
+  live=$(api "repos/$repo/environments/$env" 2>/dev/null) || { echo null; return; }
+  branches=$(api --paginate "repos/$repo/environments/$env/deployment-branch-policies" \
+    --jq '.branch_policies[] | "\(.type):\(.name)"' | jq -Rsc 'split("\n") | map(select(. != "")) | sort')
+  jq -c --argjson b "$branches" '{
+      can_admins_bypass,
+      deployment_branch_policy,
+      wait_timer: ([.protection_rules[]? | select(.type == "wait_timer") | .wait_timer] | add // 0),
+      prevent_self_review: ([.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review] | any),
+      reviewers: ([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}] | sort_by(.type, .id)),
+      policies: $b
+    }' <<<"$live"
+}
+env_want() {
+  jq -c '{can_admins_bypass: false,
+          deployment_branch_policy: {protected_branches: false, custom_branch_policies: true},
+          wait_timer: 0, prevent_self_review: false,
+          reviewers: ([.reviewers[] | {type, id}] | sort_by(.type, .id)),
+          policies: (.branches | map("branch:" + .) | sort)}' <<<"$1"
+}
+env_apply() {
+  local env=$1 spec=$2 body id
+  body=$(jq -c '{wait_timer: 0, prevent_self_review: false, reviewers, can_admins_bypass: false,
+                 deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' <<<"$spec")
+  put_json PUT "repos/$repo/environments/$env" "$body"
+  # Remove branch policies that aren't wanted, then add missing ones.
+  while IFS=$'\t' read -r id name type; do
+    if [[ $type != branch ]] || ! jq -e --arg n "$name" '.branches | index($n)' <<<"$spec" >/dev/null; then
+      api -X DELETE "repos/$repo/environments/$env/deployment-branch-policies/$id" --silent
+    fi
+  done < <(api --paginate "repos/$repo/environments/$env/deployment-branch-policies" \
+             --jq '.branch_policies[] | [.id, .name, .type] | @tsv')
+  local have
+  have=$(api --paginate "repos/$repo/environments/$env/deployment-branch-policies" --jq '.branch_policies[] | select(.type == "branch") | .name')
+  while read -r name; do
+    grep -qxF -- "$name" <<<"$have" || put_json POST "repos/$repo/environments/$env/deployment-branch-policies" \
+      "$(jq -cn --arg n "$name" '{name: $n, type: "branch"}')"
+  done < <(jq -r '.branches[]' <<<"$spec")
+}
+while IFS=$'\t' read -r env spec; do
+  step "environment $env" "$(is same_json "$(env_live "$env")" "$(env_want "$spec")")" env_apply "$env" "$spec"
+done < <(jq -r '.environments | to_entries[] | [.key, (.value|tojson)] | @tsv' "$cfg")
+envs=$(api --paginate "repos/$repo/environments" --jq '.environments[].name')
+while IFS= read -r env; do
+  [[ -z $env ]] && continue
+  jq -e --arg e "$env" '.environments | has($e)' "$cfg" >/dev/null || manual "unmanaged environment $env (remove by hand)"
+done <<<"$envs"
+
+# --- no repo-level Actions secrets (keys live only in main-only environments)
+for kind in actions dependabot; do
+  secrets=$(api --paginate "repos/$repo/$kind/secrets" --jq '.secrets[].name')
+  if [[ -n $secrets ]]; then manual "repo-level $kind secrets exist: $(tr '\n' ' ' <<<"$secrets")"
+  else echo "ok      no repo-level $kind secrets"; fi
+done
+
+# --- rulesets ---------------------------------------------------------------
+# Rules are compared by exact type set; parameters as a subset (GitHub adds
+# defaults). Bypass actors, conditions and enforcement are compared exactly.
+rs_norm() {
+  jq -c '{name, target, enforcement,
+          bypass_actors: (if has("bypass_actors")
+            then [.bypass_actors[] | {actor_id, actor_type, bypass_mode}] | sort_by(.actor_type, .actor_id)
+            else error("bypass_actors not visible to this token; cannot verify ruleset \(.name)") end),
+          conditions,
+          rules: (.rules | sort_by(.type))}' <<<"$1"
+}
+rs_ok() { # desired live
+  local d l
+  d=$(rs_norm "$1"); l=$(rs_norm "$2")
+  jq -en --argjson d "$d" --argjson l "$l" "$JQ_SUBSET
+    (\$d | del(.rules)) == (\$l | del(.rules))
+    and ([\$d.rules[].type] == [\$l.rules[].type])
+    and subset(\$d.rules; \$l.rules)
+    and all(range(0; \$d.rules|length); . as \$i | (\$d.rules[\$i] | has(\"parameters\") | not)
+          or ((\$d.rules[\$i].parameters|keys) == (\$l.rules[\$i].parameters|keys)))" >/dev/null
+}
+live_sets=$(api --paginate "repos/$repo/rulesets?includes_parents=false" --jq '.[] | [.id, .name] | @tsv')
+while read -r want; do
+  name=$(jq -r .name <<<"$want")
+  id=$(awk -F'\t' -v n="$name" '$2 == n {print $1}' <<<"$live_sets")
+  if [[ -z $id ]]; then
+    step "ruleset $name" false put_json POST "repos/$repo/rulesets" "$want"
+  elif [[ $(wc -l <<<"$id") -gt 1 ]]; then
+    manual "ruleset $name: duplicate names (fix by hand)"
+  else
+    step "ruleset $name" "$(is rs_ok "$want" "$(api "repos/$repo/rulesets/$id")")" \
+      put_json PUT "repos/$repo/rulesets/$id" "$want"
+  fi
+done < <(jq -c '.rulesets[]' "$cfg")
+while IFS=$'\t' read -r id name; do
+  [[ -z $id ]] && continue
+  jq -e --arg n "$name" '[.rulesets[].name] | index($n)' "$cfg" >/dev/null \
+    || manual "unmanaged ruleset $name (id $id; remove by hand)"
+done <<<"$live_sets"
+
+# --- not checkable through the API ------------------------------------------
+echo "UNCHECKED Dependabot malware alerts (UI only: Settings -> Advanced Security; owner verifies)"
+
+# --- result -----------------------------------------------------------------
+if [[ $mode == check ]]; then
+  if [[ $drift != 0 ]]; then echo "drift found" >&2; exit 1; fi
+  echo "no drift"
+else
+  echo "--- verifying"
+  [[ $drift == 0 ]] || { echo "manual fixes needed" >&2; exit 1; }
+  exec "$0" --check "$cfg"
+fi
