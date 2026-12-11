@@ -84,5 +84,6 @@ AGENT.md                  @bshaw
 /internal/progress/       @bshaw
 /internal/mailbox/        @bshaw
 
-# Design: ordering (§3.6) and security (§5) changes need the owner.
+# Design doc: the whole file is owned, because CODEOWNERS can't gate part of a file. Agents may
+# still edit it in a PR (see AGENTS.md); the owner reviews every change.
 /docs/design.md           @bshaw
