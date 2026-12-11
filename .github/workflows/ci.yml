@@ -34,8 +34,11 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        # No `version`: the default is the hash-locked zizmor in this action's pinned tree
+        # (support/locks/zizmor-latest.txt, installed with --require-hashes), so zizmor moves only
+        # with the action's SHA. When reviewing a bump of this action, diff action.sh (the default
+        # must stay local and hash-checked) and support/locks/.
         with:
-          version: "1.33.1"
           persona: pedantic
           advanced-security: false
           online-audits: true # impostor-commit and ref-version-mismatch check the pins
