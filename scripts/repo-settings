@@ -156,8 +156,11 @@ for kind in actions dependabot; do
 done
 
 # --- rulesets ---------------------------------------------------------------
-# Rules are compared by exact type set; parameters as a subset (GitHub adds
-# defaults). Bypass actors, conditions and enforcement are compared exactly.
+# Rules are compared by exact type set. Each rule's parameters must have exactly
+# the declared keys, with values compared as a subset. This is deliberate: when
+# GitHub adds a ruleset parameter, --check reports drift (and apply can't clear
+# it) until the new key is declared in the JSON, so every new option gets an
+# explicit decision. Bypass actors, conditions and enforcement are compared exactly.
 rs_norm() {
   jq -c '{name, target, enforcement,
           bypass_actors: (if has("bypass_actors")

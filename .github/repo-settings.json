@@ -1,5 +1,5 @@
 {
-  "_comment": "Desired GitHub settings for this repo. Applied and checked for drift by scripts/repo-settings (owner, from a clean origin/main checkout). Bootstrap stage: 1 owner approval, no required checks yet. Not managed here yet: the CodeQL Autofix setting and Dependabot malware alerts (UI-only toggle; the script prints UNCHECKED). tags-create has no bypass actor until the release tag identity is settled: GitHub rejects the GitHub Actions integration as a bypass actor on a personal repo.",
+  "_comment": "Desired GitHub settings for this repo. Applied and checked for drift by scripts/repo-settings (owner, from a clean origin/main checkout). Bootstrap stage: 1 owner approval; ci-ok is the required check, accepted only from GitHub Actions (integration 15368), until the reviewer App's gate check joins it. Not managed here yet: the CodeQL Autofix setting and Dependabot malware alerts (UI-only toggle; the script prints UNCHECKED). tags-create has no bypass actor until the release tag identity is settled: GitHub rejects the GitHub Actions integration as a bypass actor on a personal repo.",
   "repo": "bshaw/ses-lmtp-bridge",
   "settings": {
     "default_branch": "main",
@@ -145,6 +145,19 @@
             "required_approving_review_count": 1,
             "required_review_thread_resolution": true,
             "required_reviewers": []
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "do_not_enforce_on_create": false,
+            "required_status_checks": [
+              {
+                "context": "ci-ok",
+                "integration_id": 15368
+              }
+            ],
+            "strict_required_status_checks_policy": false
           }
         }
       ]

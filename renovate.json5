@@ -1,8 +1,9 @@
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
-  extends: ['config:best-practices', ':semanticCommits', ':dependencyDashboard'],
-  // The upstream code is reference only and will be deleted.
-  ignorePaths: ['legacy/**'],
+  extends: ['config:best-practices', ':semanticCommits'],
+  // Replaces the preset default on purpose: that default skips test/, but the test images
+  // under test/images/ must get digest updates. legacy/ is reference only and will be deleted.
+  ignorePaths: ['legacy/**', '**/vendor/**', '**/testdata/**'],
   labels: ['dependencies'],
   minimumReleaseAge: '3 days',
   platformAutomerge: true,

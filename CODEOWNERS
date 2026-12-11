@@ -25,6 +25,10 @@ AGENTS.md                 @bshaw
 CLAUDE.md                 @bshaw
 CLAUDE.local.md           @bshaw
 GEMINI.md                 @bshaw
+.gemini/                  @bshaw
+.cursor/                  @bshaw
+.cursorrules              @bshaw
+.windsurfrules            @bshaw
 .gitattributes            @bshaw
 
 # Configuration for the tools that enforce the gates, including files that would take precedence
@@ -46,6 +50,8 @@ GEMINI.md                 @bshaw
 /.gitleaksignore          @bshaw
 /zizmor.yml               @bshaw
 /zizmor.yaml              @bshaw
+/.zizmor.yml              @bshaw
+/.zizmor.yaml             @bshaw
 /.shellcheckrc            @bshaw
 /.coderabbit.yml          @bshaw
 /.coderabbit.yaml         @bshaw

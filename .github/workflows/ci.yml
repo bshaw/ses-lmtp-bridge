@@ -51,6 +51,34 @@ jobs:
       - name: shellcheck
         run: shellcheck --version && shellcheck scripts/repo-settings tools/agent-commit/agent-commit
 
+  go-policy:
+    name: go-policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Invariant 6: go.mod and Go files aren't owner-reviewed (Renovate updates them), so
+      # nothing in them may switch off post-quantum TLS. GODEBUG settings (godebug lines,
+      # //go:debug, GODEBUG in code or images) can disable ML-KEM, and a go directive below
+      # 1.24 changes the TLS defaults.
+      - name: Nothing switches off post-quantum TLS
+        run: |
+          status=0
+          if git grep -n -I -i -e godebug -e 'go:debug' -- . ':!legacy/' ':!*.md' ':!.github/workflows/'; then
+            echo "::error::GODEBUG settings are not allowed (AGENTS.md invariant 6)"; status=1
+          fi
+          while IFS= read -r f; do
+            v=$(awk '$1 == "go" { print $2; exit }' "$f")
+            if [ -z "$v" ] || [ "$(printf '%s\n' 1.24 "$v" | sort -V | head -n1)" != 1.24 ]; then
+              echo "::error file=$f::go directive '$v' is missing or below 1.24"; status=1
+            fi
+          done < <(git ls-files -- '*go.mod' '*go.work' ':!legacy/' ':!*testdata/*')
+          exit "$status"
+
   pr-title:
     name: pr-title
     if: github.event_name == 'pull_request'
@@ -109,7 +137,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-workflows, lint-shell, pr-title, dependency-review]
+    needs: [lint-workflows, lint-shell, go-policy, pr-title, dependency-review]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
