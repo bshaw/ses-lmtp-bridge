@@ -1,0 +1,612 @@
+# Design
+
+This is the design that the implementation follows. [AGENTS.md](../AGENTS.md) holds the invariants and the rules
+for changing the repository; where this document and AGENTS.md disagree, AGENTS.md wins and this document gets
+fixed. Nothing described here is built yet. Where code differs from §3.6 (ordering) or §5 (security), the code is
+wrong, not this document; changing either section needs the owner.
+
+Items marked **(open)** are not settled; see [Open questions](#14-open-questions).
+
+## 1. What the bridge does
+
+ses-lmtp-bridge is a small, long-running Go daemon. It moves inbound mail from **Amazon SES** to an **LMTP**
+server (RFC 2033) such as Dovecot, without exposing anything to the internet.
+
+```text
+sender MTA ──SMTP──▶ SES inbound
+                       receipt rule: S3 action (with an SNS topic)
+                          ├─▶ S3 bucket   <prefix><messageId>   (raw RFC 5322 message)
+                          └─▶ SNS topic ──▶ SQS standard queue ──(maxReceiveCount)──▶ SQS DLQ
+                                                    ▲
+   ses-lmtp-bridge (1 replica, egress only) ────────┘
+      receive → parse notification → GET object → LMTP → tag → (DLQ remainder) → delete object → delete SQS message
+                                                    │
+                                                    ▼
+                                    LMTP server (for example Dovecot), on a private network
+```
+
+It long-polls SQS, downloads the raw message from S3, delivers it over LMTP, and acknowledges the work only once
+the LMTP server has given a final answer for every recipient. It must never lose mail, should never duplicate it,
+must never log message content, and must be safe to run unattended for years.
+
+**Out of scope:** outbound mail, the AWS resources themselves (they're documented, with examples, but any IaC tool
+may create them), the LMTP server, and Kubernetes manifests beyond examples.
+
+**Origins:** this started from `harrisonhjones/ses2lmtp` (MIT; see [NOTICE.md](../NOTICE.md)). The rewrite fixes
+these defects in it: logging message content, all-or-nothing multi-recipient delivery, a silent catch-all for
+unknown recipients, parsing MIME (and failing on malformed mail), reading whole messages into memory, silently
+deleting unexpected notifications, no S3 object handling, assuming the SNS envelope format, no network timeouts,
+and a file-based health endpoint.
+
+## 2. Inputs
+
+### 2.1 SQS message body
+
+SNS-to-SQS delivery has two shapes, detected per message:
+
+- **Raw message delivery off (the default):** the body is the SNS envelope
+  (`{"Type":"Notification","Message":"<SES notification as a JSON string>",…}`). `SubscriptionConfirmation` and
+  `UnsubscribeConfirmation` are counted, logged without content and deleted. `SubscribeURL` is never followed.
+- **Raw message delivery on:** the body is the SES notification itself.
+
+SNS signatures aren't verified in v1; the queue policy (only this topic may send) is the control. The body is read
+through a limit of 1 MiB, the SQS maximum.
+
+### 2.2 SES notification
+
+- `notificationType` must be `Received` and `receipt.action.type` must be `S3`, with `bucketName`, `objectKey` and
+  `topicArn`. Anything else is `unsupported_notification`.
+- **`receipt.recipients` is the only recipient list.** It holds the envelope recipients the receipt rule matched,
+  including Bcc, and excludes other domains. Recipients are never taken from `To:`, `Cc:` or `mail.destination`.
+- `mail.source` is the envelope sender, used for `MAIL FROM`. An empty or null source becomes `MAIL FROM:<>`. How
+  SES renders a null sender (empty or a literal `<>`) is **(open)**; a literal `<>` must not become `bad_notification`.
+- `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+`
+  with a length cap at parse time; anything else is `bad_notification`. The RFC 5322 Message-ID
+  (`mail.commonHeaders.messageId`) is never logged.
+- `receipt.spamVerdict` and `receipt.virusVerdict` feed the verdict policy (§3.8).
+- `receipt.processingTimeMillis` is accepted as a string or a number. Decoding is lenient: unknown fields are
+  ignored, because AWS adds fields over time.
+- Optional allowlists, as defence in depth behind IAM: `S3_BUCKET`, `S3_KEY_PREFIX` and the expected topic ARN. A
+  notification that points elsewhere is `unsupported_notification`.
+
+Golden fixtures come from the AWS documentation examples (both shapes), plus synthetic variants for every edge
+case in §9.
+
+### 2.3 The S3 object
+
+- The raw message as SES received it, up to 40 MB including headers (the SES S3 action limit), treated as opaque
+  bytes. A larger object (`MAX_MESSAGE_BYTES`) is `too_large`, judged from `ContentLength` before any LMTP traffic.
+- Bucket default encryption (SSE-S3 or SSE-KMS) is transparent; SSE-KMS needs `kms:Decrypt`.
+- **SES client-side encryption is not supported.** Such an object is detected from its metadata and goes to the
+  DLQ as `encrypted_object_unsupported`; ciphertext is never delivered.
+- A zero-byte object is `bad_object`.
+
+## 3. Behaviour
+
+### 3.1 Poll loop
+
+- `ReceiveMessage` with a 20 s long poll and the `ApproximateReceiveCount` and `SentTimestamp` attributes.
+- Messages are processed by a bounded worker pool, `CONCURRENCY` workers (default 1). `MAX_MESSAGES` defaults to
+  `CONCURRENCY`; a larger batch is allowed only because every held receipt handle is heartbeated.
+- **Visibility heartbeat:** while a message is in progress, `ChangeMessageVisibility` keeps it hidden. The queue's
+  visibility timeout is read with `GetQueueAttributes`, not configured. The heartbeat stops before SQS's 12-hour cap
+  (counted from the first receive) and releases the message with the backoff below.
+- **AWS errors** back off exponentially with jitter and never hot-loop. Credential and permission errors log
+  loudly, back off longer and eventually fail liveness, so the pod restarts and re-reads its credentials. Clock
+  skew (`RequestExpired`, `RequestTimeTooSkewed`) gets a specific log hinting at NTP.
+- **Temporary failures** set the message's visibility to a backoff computed from `ApproximateReceiveCount`:
+  exponential with full jitter, capped at `BACKOFF_CAP` (default 15 min). The queue's redrive policy moves the
+  message to the DLQ after `maxReceiveCount`.
+- A per-object (bucket, key) lock serialises SNS duplicates and any two notifications for one object.
+
+### 3.2 Per-message pipeline
+
+1. Parse the body (§2). Unparseable → DLQ `bad_notification`; wrong type or action → `unsupported_notification`;
+   empty `receipt.recipients` → `bad_notification`; more than 1,232 recipients → `too_many_recipients`.
+2. Apply the verdict policy (§3.8).
+3. Resolve each recipient through the mailbox map (§3.3) and the unknown-recipient policy.
+4. Read the progress tag (§3.4) and skip recipients already delivered.
+5. Check that the tag set will have room for our tag; otherwise DLQ `tag_capacity`.
+6. `GetObject`, streamed. `NoSuchKey` is handled as in §3.4.
+7. Deliver over LMTP to the remaining recipients (§3.5).
+8. Record the outcome strictly in the order of §3.6.
+
+### 3.3 Mailbox map
+
+An explicit map from envelope recipient (or `@domain` wildcard) to the LMTP `RCPT TO` address:
+
+```yaml
+mailboxes:
+  "alice@example.com": "alice@example.com"
+  "postmaster@example.com": "alice@example.com"
+domains:              # optional per-domain catch-all, off by default
+  # "example.net": "alice@example.com"
+unknown_recipient_policy: deliver_known   # deliver_known | dlq | drop
+```
+
+- **Normalisation:** the domain is compared lowercase as an IDNA A-label. The local part is compared
+  case-insensitively by default (configurable).
+- **Subaddressing:** the lookup strips `+detail` (delimiter configurable, default `+`). `RCPT TO` is the mapped
+  target with the original detail re-attached when `PRESERVE_DETAIL=true` (the default), or the bare target when
+  it's false, so the server's own delimiter handling and Sieve `:detail` keep working.
+- **Dedupe:** recipients that resolve to the same final wire address are delivered once (configurable, on by
+  default). Every index that maps to that address is done once that address is delivered. Whether those indices are
+  then persisted in the bitmap or recomputed as `dropped_by_policy` is **(open)**.
+- **Unknown recipients** (not in the map; an LMTP `550 5.1.1` is a different case, `rcpt_rejected`):
+  - `deliver_known` (default): known recipients are delivered; unknown ones are permanent failures and go to the
+    DLQ as a remainder with reason `unknown_recipient`. After the map is fixed, a redrive delivers them without
+    duplicating anyone else.
+  - `dlq`: if any recipient is unknown, nothing is delivered and the whole message goes to the DLQ.
+  - `drop` (discouraged): unknown recipients are dropped, with a metric and a log.
+  - Every recipient unknown → DLQ `unknown_recipient` under every policy except `drop`.
+- Operators should list exact recipient addresses in the SES receipt rule, so SES rejects unknown addresses during
+  the SMTP session. An unknown recipient at the bridge then means the rule and the map disagree, which deserves an
+  alert.
+- The map is validated at start-up (syntax, duplicates, empty targets); an invalid map exits non-zero. Config errors
+  cite an entry by line or index, never by value. There's no hot reload: a config change means a restart.
+
+### 3.4 Progress tags and idempotency
+
+SQS standard queues and SNS both deliver at least once, and the process can die between "LMTP accepted" and "SQS
+deleted". Per-recipient progress therefore lives on the S3 object itself.
+
+- **One SES S3 action per bucket and prefix is a hard requirement** (a Stop action, or distinct prefixes), so each
+  object has exactly one recipient list.
+- **Tag** `seslmtp-v1` = `<h8>.<base32 bitmap>`.
+  - The bitmap indexes the raw `receipt.recipients` array in notification order, with no normalisation, so a
+    config change or a library upgrade can never move an index. A tag value is at most 256 characters; after the
+    9-character `<h8>.` prefix, 247 unpadded base32 characters hold 154 bytes, so 1,232 indices.
+  - `<h8>` is the first 8 hex characters of SHA-256 over the raw recipient strings joined by NUL. It's not a
+    secret; it detects a broken hard requirement. If the existing tag's h8 differs from this notification's, the
+    message goes to the DLQ as `config_conflict`, the object is kept, and nothing is delivered.
+  - `PutObjectTagging` replaces the whole set, so writes are read-merge-write and preserve foreign tags. A tag-read
+    error is temporary, never "no tag". `NoSuchKey` from `GetObject`, `GetObjectTagging`, `PutObjectTagging` or
+    `HeadObject` always follows the `NoSuchKey` rule below, never the generic temporary path.
+- **Only "delivered" is persisted.** Every other state is recomputed on each attempt from the current config and the
+  LMTP replies:
+  - `dropped_by_policy`: unknown recipients under `drop`, indices covered by dedupe of a delivered target, and
+    verdict `drop`;
+  - `perm_failed`: a 5xx reply, or an unknown recipient under `deliver_known`;
+  - `temp_failed`: a 4xx, an EOF before the reply, or a connection error.
+- A recipient whose tag says delivered is never delivered again, even when LMTP is reachable.
+- **Unreadable tags:** a tag the bridge can't decode, or a `seslmtp-v<N>` key with an unknown version, blocks
+  deletion and counts as all pending (duplicate rather than loss), with a metric and a loud log.
+- **Per-object memory:** an in-memory LRU keyed by (bucket, key), valid for the process lifetime, holds
+  `{h8, completed, dlqSent, exactSize}`. Its size bound is **(open)**; evicting a `completed` entry has the same
+  effect as a restart.
+  - `NoSuchKey` counts as already done **only** if the entry has `completed` and the same h8. A different h8 is
+    `config_conflict`. No entry, or no `completed`, is `object_missing` (possible data loss: high-severity metric,
+    DLQ). After a restart this can be a false alarm for an object that was in fact delivered and deleted; the
+    alert text says to check the mailbox.
+  - `dlqSent` records the source SQS `MessageId` after a successful remainder send, so if `DeleteMessage` keeps
+    failing, redeliveries of that same SQS message don't flood the DLQ. A redriven message has a new `MessageId`,
+    so its remainder is always sent again.
+  - `exactSize` is the measured size from §3.5. It never implies completion.
+- **`config_conflict` holds the object:** before its DLQ send, the bridge writes `seslmtp-hold=1`, which blocks
+  deletion by any notification while still honouring the bitmap. If the hold can't be written, the DLQ send still
+  happens, with a `hold_failed` metric, and the message isn't retried for the hold. Under the `delete` policy the usual
+  conflict is only detected after the first notification has already deleted the object; the result is a loud
+  `config_conflict`, not silent loss, but the object is gone. The one-action-per-prefix rule is the real protection.
+  **Release procedure** (documented and covered by an e2e test): fix the SES actions; wait until the first notification
+  is in neither the source queue nor the DLQ (match `bridge_ses_message_id`); remove `seslmtp-hold` and `seslmtp-v1`
+  together in one `PutObjectTagging`; then redrive the conflicting notification, which starts fresh.
+- **Capacity:** before any LMTP connection, the tag set after our write must fit in S3's 10 tags (our existing
+  `seslmtp-v1` reuses its slot; `retain` needs one more). Otherwise DLQ `tag_capacity`, object kept.
+- A tag write can fail after a successful delivery, so a duplicate remains possible in that narrow window. That's
+  documented; Sieve's `duplicate` extension (RFC 7352) on the LMTP server is the recommended second line of
+  defence. An external dedupe store was rejected: more infrastructure, and the process is stateless by design.
+
+### 3.5 LMTP client
+
+Written in the repository on `net/textproto`, so per-recipient semantics stay explicit and dependencies stay
+minimal.
+
+- **Transport:** TCP only, always TLS (§5). `LMTP_TLS_MODE=tls` (implicit TLS, the default) or `starttls`. In
+  `starttls` mode a server that doesn't advertise STARTTLS is a hard failure. After the `220` to STARTTLS, any
+  buffered bytes are an error; the client builds a fresh reader on the TLS connection, sends LHLO again and
+  discards the pre-TLS capabilities. There's no plaintext mode and no Unix socket.
+- Connect, read and write timeouts are configurable, with an overall deadline proportional to message size.
+- **Conversation:**
+  1. Expect `220`; send `LHLO`; parse multiline capabilities.
+  2. `MAIL FROM:<sender>`, adding `BODY=8BITMIME` when advertised, `SMTPUTF8` when needed, and `SIZE=<bytes>`
+     whenever SIZE is advertised.
+  3. One `RCPT TO` per pending recipient, recording each reply. If none is accepted, skip DATA and `RSET`.
+  4. `DATA`, expect `354`, stream the object with CRLF normalisation and dot-stuffing, then `.`.
+  5. Read **exactly one reply per accepted RCPT, in order**. An EOF before all replies leaves the rest unknown,
+     which is temporary.
+  6. `QUIT`. One connection per message.
+- **SIZE is mandatory and never under-declared** (RFC 1870). Some LMTP servers misbehave on an undeclared or
+  under-declared size with several recipients, so:
+  - declared size = `ContentLength` plus the bytes of any added header; if it exceeds the advertised limit, every
+    recipient fails as `too_large` before DATA;
+  - the DATA writer counts the bytes it sends after CRLF conversion (dot-stuffing excluded, per RFC 1870) and
+    **never sends byte declared+1**: it stops writing before that byte (and before `.`), reads the S3 stream to EOF
+    to measure the exact size (the bytes it would send after CRLF normalisation and the added final CRLF, excluding
+    dot-stuffing), drops the connection (temporary) and records the size in the LRU. The next attempt
+    declares that size, or fails as `too_large`.
+- **Message bytes are opaque.** No MIME parsing and no header rewriting. Bare LF and bare CR become CRLF; NUL bytes,
+  long lines and 8-bit content pass through; a missing final CRLF is added before `.`.
+- **Trace header:** `X-SES-Bridge-Id: <sesMessageId>` (value checked against `[a-z0-9]+`), **off by default**
+  (`TRACE_HEADER`), because SES's own `Received:` header already carries the SES message ID. Added headers never
+  contain addresses.
+- **Internationalised addresses:** a UTF-8 local part needs `SMTPUTF8`; if the server doesn't advertise it, that
+  recipient fails permanently.
+- **Reply classification**, by enhanced status code when `ENHANCEDSTATUSCODES` is advertised:
+
+  | Reply | Outcome |
+  |---|---|
+  | Connection error, timeout, EOF, `421`, any other `4xx` | temporary |
+  | `x.2.2` (quota; Dovecot uses `552 5.2.2` by default, `452 4.2.2` with `quota_full_tempfail`) | quota policy, temporary by default |
+  | `x.2.3` (size) | permanent, `too_large` |
+  | `x.1.1` (unknown user) | permanent, `rcpt_rejected` |
+  | any other `5xx` | permanent |
+
+  Without enhanced codes, a documented basic-code table applies. Reply **text** is discarded by the parser: Dovecot
+  echoes addresses in it. Reply lines are capped in length and count.
+
+### 3.6 Outcome and ordering
+
+The ordering here is invariant 2 in AGENTS.md, and it lives only in `internal/bridge`.
+
+1. **Commit point:** the final `.` is sent only after the S3 body returned `io.EOF` with a nil error, including any
+   checksum validation the SDK performs (its defaults are asserted in integration tests), and only if the shutdown
+   deadline hasn't passed.
+2. After `.`, the replies are always read and the results recorded (tags, DLQ remainder) on a detached context
+   bounded by `POST_DOT_TIMEOUT` (default 20 s), regardless of SIGTERM or a heartbeat failure. Only
+   `DeleteMessage` may be skipped.
+3. Then, for the attempt as a whole:
+   - **any `temp_failed` index:** tag the delivered indices; no DLQ send; no `DeleteMessage`; back off. Permanent
+     failures are simply retried next time, which keeps the DLQ to one entry per message;
+   - **otherwise any `perm_failed` index:** tag the delivered indices → `SendMessage` the remainder to the DLQ →
+     `DeleteMessage`. The object is kept so a redrive can deliver it;
+   - **otherwise (all delivered or dropped by policy):** complete: tag → apply the completion policy (§3.7) →
+     `DeleteMessage`.
+
+A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
+
+### 3.7 Completion policy
+
+- **`delete` (default):** once complete, delete the object with `If-Match: <etag>` (the ETag from our `GetObject`,
+  or from `HeadObject` when nothing needed fetching). `NoSuchKey` counts as success; `412` is temporary. An object
+  with any `perm_failed` index, an unreadable tag or `seslmtp-hold` is never deleted; the bucket lifecycle rule is
+  the backstop. There is no state tag under `delete`; the LRU is the only marker afterwards.
+- **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule.
+
+### 3.8 Verdicts
+
+Default: deliver everything and let the mailbox's own rules (Sieve) sort spam using SES's headers. Options: virus
+`FAIL` → `dlq` (default), `deliver` or `drop`; spam `FAIL` → `deliver` (default) or `dlq`. Verdict `dlq` sends the
+whole message with reason `virus` or `spam` and keeps the object; verdict `drop` marks every index dropped by
+policy. Verdict counts are metrics (status only).
+
+### 3.9 Dead-letter queue
+
+- **Automatic:** the source queue's redrive policy after `maxReceiveCount` temporary failures.
+- **Explicit:** for permanent failures the bridge sends the original body to the DLQ with message attributes
+  `bridge_reason`, `bridge_ses_message_id`, `bridge_failed_indices` (indices, never addresses) and
+  `bridge_redrive_by`, then deletes it from the source queue. For a remainder, `bridge_reason` is the reason of the
+  first failure. Needs `sqs:SendMessage` on the DLQ.
+- A redriven message carrying `bridge_*` attributes is processed normally. Only `bridge_redrive_by` is read, for a
+  warning metric once it has passed.
+- **Recovery:** fix the cause, then redrive with `StartMessageMoveTask` before `bridge_redrive_by`. The tags make
+  this safe: nobody is delivered twice.
+
+**Reason codes:** `bad_notification`, `unsupported_notification`, `bad_object`, `object_missing`,
+`encrypted_object_unsupported`, `too_large`, `too_many_recipients`, `tag_capacity`, `config_conflict`,
+`unknown_recipient`, `rcpt_rejected`, `virus`, `spam`, plus `tls_policy` as an error class (not a DLQ reason).
+
+### 3.10 Retention
+
+The object must outlive every retry and one redrive cycle.
+
+- **Retry horizon** H = the sum over `maxReceiveCount` attempts of max(backoff for that attempt, visibility timeout),
+  using the configured `BACKOFF_CAP`; roughly `maxReceiveCount × max(cap, visibility)`.
+- **Invariant:** S3 lifecycle ≥ source retention + DLQ retention + H + 2 days. An explicit DLQ send starts a fresh
+  retention clock, and AWS treats a redriven message as new, so one redrive cycle is the most this can cover.
+- Source retention ≥ H, so automatic redrive happens before expiry.
+- On a standard queue, a message SQS moves to the DLQ automatically keeps its original enqueue time, so its DLQ
+  expiry counts from then. Whether to require DLQ retention > source retention plus a response window is
+  **(open)**.
+- The operator declares the lifecycle as `S3_LIFECYCLE_DAYS` (the bridge can't read it). It's required when
+  `DLQ_URL` is set. Start-up and `--check-config` read both queues' attributes, compute H and the minimum, log
+  them, and fail if `S3_LIFECYCLE_DAYS` ≤ H + 2 days or the source queue has no redrive policy. They warn, with a
+  metric, if `S3_LIFECYCLE_DAYS` is below the minimum above or source retention is below H.
+- `bridge_redrive_by` = `mail.timestamp` + lifecycle − H − 2 days. Messages moved automatically by SQS carry no
+  such attribute; their deadline is the DLQ's own expiry.
+- **Worked example:** visibility 5 min, `BACKOFF_CAP` 5 min, `maxReceiveCount` 1000 → H ≈ 3.5 days; with 14-day
+  source and DLQ retention the minimum is ≈ 33.5 days, so 45 days is a sensible lifecycle. With the default 15-min
+  cap, H ≈ 10.4 days and the minimum ≈ 40.4 days.
+
+### 3.11 Shutdown
+
+On SIGTERM the bridge stops receiving and finishes the message in flight within `SHUTDOWN_TIMEOUT` (default 25 s), then
+exits 0. If the deadline hits before `.`, it drops the LMTP connection so nothing is committed, and doesn't delete the
+SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` must be greater than `SHUTDOWN_TIMEOUT` +
+`POST_DOT_TIMEOUT` + 5 s; the examples set 60 s (Kubernetes' default of 30 s is too short).
+
+## 4. Configuration and deployment contract
+
+- Environment variables, plus an optional YAML file (`CONFIG_FILE`) for the mailbox map. Every setting has a
+  documented default; `--help` prints them and `--check-config` validates and exits. `internal/config` is the
+  single source of truth, and `docs/configuration.md` will be generated from it.
+- **Required:** `SQS_QUEUE_URL`, `LMTP_ADDR`, the mailbox map, and `S3_LIFECYCLE_DAYS` when `DLQ_URL` is set.
+  What happens to permanent failures when `DLQ_URL` is unset, or whether it becomes required, is **(open)**.
+- **Optional:** `AWS_REGION` (never defaulted; derived from the queue URL if unset), `DLQ_URL`, `CONCURRENCY`,
+  `MAX_MESSAGES`, `MAX_MESSAGE_BYTES`, `LMTP_TLS_MODE`, `LMTP_TLS_CA_FILE`, `LMTP_TLS_SERVER_NAME`,
+  `LMTP_TLS_GROUPS`, `LMTP_TLS_CERT_FILE`/`LMTP_TLS_KEY_FILE`, LMTP timeouts, `LMTP_HELO_NAME`,
+  `COMPLETION_POLICY`, `UNKNOWN_RECIPIENT_POLICY`, the verdict policies, `TRACE_HEADER`, `SUBADDRESS_DELIMITER`,
+  `PRESERVE_DETAIL`, `METRICS_ADDR`, `DEBUG_PPROF`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT`, `POST_DOT_TIMEOUT`, `BACKOFF_CAP`,
+  `S3_BUCKET`, `S3_KEY_PREFIX`.
+- Settings this document relies on whose names are still to be decided: the quota policy (default temporary),
+  local-part case sensitivity (default insensitive), dedupe (default on), the liveness window (default 10 min),
+  the AWS-error backoff cap (about 60 s) and the default of `MAX_MESSAGE_BYTES` (40 MiB plus headroom).
+- **Credentials:** the AWS SDK default chain only. Recommended: SDK-native web identity (a projected
+  service-account token and a public OIDC issuer), which runs over the bridge's PQ transport, or a static
+  least-privilege key with documented rotation. `credential_process` helpers (for example IAM Roles Anywhere)
+  aren't recommended: they can't run in the image and wouldn't be PQ-only.
+- **Minimum IAM:**
+  - source queue: `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`,
+    `sqs:GetQueueAttributes`;
+  - DLQ: `sqs:SendMessage`, `sqs:GetQueueAttributes`;
+  - `arn:aws:s3:::<bucket>/<prefix>*`: `s3:GetObject` (covers `HeadObject`), `s3:GetObjectTagging`,
+    `s3:PutObjectTagging`, and `s3:DeleteObject` under the `delete` policy only;
+  - `kms:Decrypt` on the bucket's key only (with a `kms:ViaService` condition) for SSE-KMS, plus the KMS
+    permissions SQS needs if the queues are KMS-encrypted;
+  - the source queue's policy allows `sqs:SendMessage` only from `sns.amazonaws.com` with `aws:SourceArn` equal to
+    the topic ARN. This is the control that stands in for SNS signature verification.
+- **Deployment contract** (what a deployment can rely on and must provide):
+  - image `ghcr.io/bshaw/ses-lmtp-bridge:vX.Y.Z`, pinned by digest; no `latest` tag;
+  - metrics on `:9090/metrics`, liveness on `/healthz`;
+  - one SQS standard queue with a DLQ and redrive policy, an S3 bucket and prefix, an LMTP endpoint at `LMTP_ADDR`;
+  - one SES S3 action per bucket and prefix;
+  - S3 lifecycle ≥ the §3.10 minimum, declared as `S3_LIFECYCLE_DAYS`;
+  - `terminationGracePeriodSeconds` as in §3.11;
+  - **exactly one replica** (`strategy: Recreate`). Multiple replicas are unsupported, because tag writes aren't
+    conditional;
+  - the SES receipt rule lists exact recipient addresses (recommended).
+
+## 5. Security
+
+### 5.1 Post-quantum TLS (invariant 6)
+
+- Every connection the bridge makes, to AWS and to LMTP, is **TLS 1.3 with ML-KEM hybrid key exchange only**, with
+  no opt-out. Allowed groups: `X25519MLKEM768` (default), `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. Any other
+  value in `LMTP_TLS_GROUPS` is a config error.
+- AWS clients (SQS, S3, STS and the SDK credential providers) use one custom HTTP transport with those groups, built
+  so the SDK keeps its retries and timeouts. Endpoints checked in December 2026 negotiated `X25519MLKEM768`.
+- The negotiated group is exported as a metric label, and the bridge **fails closed** if a non-PQ group is ever
+  negotiated. A server or proxy without ML-KEM gets a `tls_policy` error; whether a persistent
+  `tls_policy` error on the LMTP side fails `/healthz` is **(open)**, see §7.
+- LMTP server verification is always on (`LMTP_TLS_CA_FILE`, `LMTP_TLS_SERVER_NAME`), with no skip-verify option,
+  even in tests; AWS certificate verification is always on too. Certificates stay classical; only the key exchange must
+  be PQ to defeat harvest-now-decrypt-later. An optional client certificate is supported, but Dovecot doesn't enforce
+  client certificates for LMTP, so network policy is the access control.
+- `HTTPS_PROXY` CONNECT tunnels work (TLS stays end to end); TLS-intercepting proxies are unsupported.
+- **Exceptions** (also stated in the README): the link-local AWS credential endpoints (instance metadata and
+  container credentials, plain HTTP by design), the bridge's own `/metrics` and `/healthz`, and build and
+  distribution infrastructure (GitHub and GHCR don't offer ML-KEM). Image signatures (Sigstore) and commit
+  signatures are classical until PQ options exist. **These are the only exceptions**; adding one changes
+  invariant 6 and needs the owner.
+
+### 5.2 Privacy (invariant 1)
+
+- **Logged:** SES and SQS message IDs, receive count, sizes, recipient counts and indices, reason codes, durations,
+  SMTP basic and enhanced codes, error classes. h8 (§3.4) lives only in the S3 tag: it's a hash of the addresses and
+  is never logged, exported as a metric or put in DLQ attributes.
+- **Never logged:** message bytes, headers, envelope sender or recipients, the SES `mail` object, S3 object
+  contents, or LMTP reply text.
+- By construction: `address.Address` keeps its value unexported, and `String`, `GoString`, `Format` and `LogValue`
+  all return a redacted form such as `addr#3`; only `lmtp` (through `Wire()`) and `mailbox` see the raw value, and
+  `progress` gets h8 from a digest function in `address` that returns only the hash. There is no other raw accessor. The
+  reply parser drops text. A lint rule bans `fmt.Print*`, the `log` package and direct `slog` calls outside
+  `internal/obs`.
+- The **canary test** runs the whole pipeline with distinctive addresses, subject and body, on every error path and
+  at debug level, and asserts they appear nowhere in stdout, stderr, metrics, health output, DLQ attributes or
+  tags, including in encoded forms. A positive control proves the canary would be caught.
+
+### 5.3 Runtime surface
+
+- **Egress:** AWS endpoints and the LMTP server. **Ingress:** one HTTP port with `/metrics`, `/healthz` and
+  `/readyz`, GET only, with header timeouts and a body limit. No pprof unless `DEBUG_PPROF` is set, and then only on a
+  loopback listener, never the metrics port.
+- **Input validation:** addresses containing CR, LF, NUL, `<`, `>`, unquoted spaces, or exceeding RFC 5321 length
+  limits are `bad_notification`, and no bytes reach LMTP. The trace-header value is charset-checked.
+- The image has no shell or package manager, runs as UID 65532 with a read-only root filesystem, no capabilities
+  and the `RuntimeDefault` seccomp profile. The binary writes nothing to disk (invariant 7); the only state is the
+  in-memory LRU.
+
+## 6. Code layout
+
+```text
+cmd/ses-lmtp-bridge/   main: flags (--help, --check-config, --version) and wiring only
+internal/config/       environment and file config, defaults, validation
+internal/address/      Address type: parsing, normalisation, injection checks, redaction
+internal/sesnotify/    SNS envelope and raw detection, SES notification types, classification
+internal/mailbox/      map and domain resolution, unknown-recipient policy, dedupe
+internal/lmtp/         LMTP client, capabilities, streaming CRLF and dot-stuffing writer, reply parser
+internal/progress/     tag codec (bitmap, h8, state, hold) and merge-preserving writes
+internal/objstore/     S3 get (streamed), tagging, conditional delete, encryption detection, error classes
+internal/queue/        SQS poll loop, visibility heartbeat, backoff, DLQ sender
+internal/awsclient/    SDK config, PQ-only transport, region from queue URL, error classification
+internal/bridge/       the per-message state machine; the only place ack ordering lives
+internal/obs/          JSON slog handler, metrics registry, HTTP endpoints
+internal/testutil/lmtpfake/   scripted in-process LMTP server (tests only)
+test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot, the built image
+```
+
+- `internal/bridge`, `internal/progress` and `internal/mailbox` are owner-reviewed (CODEOWNERS).
+- The main module lists only runtime dependencies, so the SBOM, vulnerability scans and dependency review reflect
+  what ships. Test and tool dependencies live in their own modules.
+- **Runtime dependencies (target):** `aws-sdk-go-v2` (`config`, `service/sqs`, `service/s3` and their internal
+  modules), `prometheus/client_golang`, `go.yaml.in/yaml/v3`, and `golang.org/x/net/idna` only if needed
+  **(open)**. Anything else needs the owner's approval.
+- AWS errors are classified with `smithy.APIError.ErrorCode()` plus the HTTP status, never typed errors alone
+  (`GetObjectTagging` returns an untyped `NoSuchKey`).
+
+## 7. Observability
+
+- Structured JSON logs through `log/slog`; level configurable.
+- `/healthz` (liveness) fails when no `ReceiveMessage` call (even an empty one) has succeeded for N minutes (default
+  10), including on persistent auth errors. `/readyz` reports that the process started with a valid config.
+- Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result; DLQ sends by
+  reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS errors and the negotiated group;
+  message size and delivery duration histograms; SQS message age and receive count; verdicts by type and status;
+  last successful poll and delivery timestamps; `config_conflict`, `hold_failed`, unreadable-tag and
+  `object_missing` counters; build info. Labels never carry addresses.
+- `docs/operations.md` will list recommended alerts: DLQ depth, oldest message age, `object_missing`,
+  `config_conflict`, TLS policy and auth errors.
+
+## 8. Build and release
+
+- `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=true`, version stamped via ldflags, `-mod=readonly`.
+- Image built with **ko** onto `gcr.io/distroless/static-debian13:nonroot`, pinned by digest. One multi-arch
+  manifest for `linux/amd64` (`GOAMD64=v1`) and `linux/arm64` (`GOARM64=v8.0`). No UPX.
+- Binary size is measured once the code exists; CI then fails on growth of more than 5% over the recorded budget
+  unless the budget file (owner-reviewed) is raised.
+- Releases: release-please maintains the release PR; publishing (draft release, ko build and push by digest,
+  cosign keyless signature, SBOM and provenance attestations, checksums, publish as an immutable release) runs on
+  `main` and waits for the owner's approval. Who creates the release tag on a personal-account repository is
+  **(open)**. Tags `vX.Y.Z`, `vX.Y`, `vX`.
+- Reproducibility: CI builds the image twice from clean caches and compares digests.
+
+## 9. Edge cases
+
+Every case maps to a named test; `docs/test-matrix.md` will be generated from test names and CI will fail on a
+case without one. Numbers are stable: new cases are appended.
+
+| # | Case | Expected behaviour |
+|---|---|---|
+| 1 | Same SQS message delivered twice | Second run sees every recipient tagged, delivers nothing, deletes the message |
+| 2 | Killed after LMTP accept, before tagging | Duplicate possible (documented); Sieve `duplicate` catches it |
+| 3 | Killed after tagging, before SQS delete | Redelivery skips delivered recipients and completes |
+| 4 | LMTP server down for 3 days | Messages cycle with backoff; nothing lost; DLQ only after `maxReceiveCount` |
+| 5 | 4xx for one recipient, 250 for another | Tag the 250; retry only the 4xx |
+| 6 | 5xx for one recipient | Tag the others; DLQ remainder `rcpt_rejected` |
+| 7 | Every recipient unknown to the map | DLQ `unknown_recipient` |
+| 8 | Mixed known and unknown recipients | Per `unknown_recipient_policy` |
+| 9 | Recipient with `+detail` | Lookup strips it; `RCPT TO` keeps it (configurable) |
+| 10 | Mixed-case recipient or domain | Case-insensitive match |
+| 11 | UTF-8 local part, server without SMTPUTF8 | Permanent → DLQ |
+| 12 | Null sender (bounce or DSN) | `MAIL FROM:<>` |
+| 13 | 40 MB message | Streams; heartbeat extends visibility; delivered |
+| 14 | Larger than the server's advertised SIZE | DLQ `too_large` |
+| 15 | Malformed MIME, binary garbage, NULs | Delivered byte for byte after CRLF and dot handling |
+| 16 | Bare LF, a line starting with `.`, no trailing newline | Correct CRLF, dot-stuffing and terminator |
+| 17 | `NoSuchKey` without a completion marker | DLQ `object_missing` and a high-severity metric |
+| 18 | S3 `AccessDenied` or KMS denied | Temporary, loud log, auth metric; unhealthy if persistent |
+| 19 | SES client-side-encrypted object | DLQ `encrypted_object_unsupported` |
+| 20 | SNS envelope and raw delivery | Both parsed |
+| 21 | SNS `SubscriptionConfirmation` | Counted, deleted, never followed |
+| 22 | `notificationType` not `Received`, or action not `S3` | DLQ `unsupported_notification` |
+| 23 | Invalid JSON body | DLQ `bad_notification` |
+| 24 | AWS throttling or 5xx | Backoff with jitter; no SQS delete |
+| 25 | Expired or invalid credentials | Backoff, alerting metric, liveness eventually fails |
+| 26 | Clock skew | Specific error log hinting at NTP |
+| 27 | More than 1,232 recipients | DLQ `too_many_recipients` |
+| 28 | Empty `receipt.recipients` | DLQ `bad_notification` |
+| 29 | SIGTERM mid-DATA | Transaction aborted before `.`; no SQS delete; clean exit |
+| 30 | Greeting not 220, or LHLO rejected | Temporary; connection error metric |
+| 31 | Connection dropped after DATA, before every reply | Unreplied recipients are temporary |
+| 32 | Config error at start-up | Exit non-zero with a clear message that cites entries by line or index, never by value |
+| 33 | CR, LF or `<>` in a recipient or `mail.source` | DLQ `bad_notification`; no bytes sent to LMTP |
+| 34 | Same recipient twice, or two aliases with one target | Deduped (§3.3) |
+| 35 | Two workers receive SNS duplicates of one message | The per-object lock serialises them; the second finds the tags |
+| 36 | Heartbeat fails with an invalid receipt handle | Abort before `.`; no tag, no delete |
+| 37 | S3 body stream errors mid-DATA | Drop the connection before `.`; temporary; fresh GET on retry |
+| 38 | Zero-byte object | DLQ `bad_object` |
+| 39 | Object over `MAX_MESSAGE_BYTES` | `too_large`, from `ContentLength`, before DATA |
+| 40 | Unexpected bucket, prefix or topic | `unsupported_notification` |
+| 41 | Redriven message with our `bridge_*` attributes | Processed normally; only `bridge_redrive_by` is read |
+| 42 | No room for our tag | DLQ `tag_capacity`, object kept |
+| 43 | AWS endpoint, proxy or LMTP server without PQ (or without TLS) | Handshake fails as `tls_policy`; `/healthz` eventually fails on the AWS side (LMTP side **(open)**) |
+| 44 | Negative message age from clock skew | Clamped to 0, debug-level skew hint |
+| 45 | Fixtures with bare LF, CR or NUL | `.gitattributes` keeps them byte-exact; CI checks fixture hashes |
+
+Further cases, to be numbered from 46 as their tests land: verdict `drop` and `dlq`; a 1 MiB SQS body; a missing
+receive count; `412` on delete; the `retain` policy; `drop` for unknown recipients; dedupe off; the LRU-loss false
+alarm; CLI flags; region parsing; the metrics contract; health semantics; a log-leak storm; `config_conflict` with
+and without the hold tag; a redrive within one process lifetime reaching the DLQ again; and SIZE measurement after
+an under-declared size.
+
+## 10. Testing
+
+| Layer | What | When |
+|---|---|---|
+| Unit | Pure packages and fakes behind small interfaces; `testing/synctest` for every timer | Every PR, `-race -shuffle=on`, amd64 and arm64 |
+| Model | The §3.6 outcome table: every combination of the four recipient states, crash at every step boundary, verdicts, redrive | Every PR |
+| Fuzz | Notification parser, reply parser, address parser, dot-stuffing writer (round trip), tag codec (round trip), differential against a naive reference | 30 s per target on PRs; longer nightly |
+| Contract | The same LMTP scenarios against `lmtpfake` and real Dovecot 2.4.5, compared on `(stage, code, enhanced code, count)` | Integration job |
+| Integration | `objstore`, `queue`, `awsclient` against the AWS Emulator behind a PQ-only TLS proxy, plus a fault proxy for throttling, 5xx, resets, latency and clock skew | Every PR |
+| End to end | The built image, the emulator (envelope and raw SNS subscriptions, DLQ with redrive) and Dovecot; assertions on the Maildir, queues, DLQ attributes, tags, deletion, metrics and logs; kill tests; read-only root with no tmpfs | Every PR (amd64), nightly (arm64) |
+| Mutation | Planted-defect suite (one mutant per invariant, all must die) and `gremlins` on core packages | PRs touching core packages; weekly |
+
+- **lmtpfake** is written here (no maintained LMTP fault-injection server exists). It is strict: it rejects bare CR
+  or LF and unstuffed dots, asserts that received bytes never exceed the declared SIZE, and runs over TLS only with
+  a per-test CA and PQ-only groups.
+- **Dovecot test profiles:** `default`, `rcptcheck`, `limits` and `tempfail`, each with a self-check.
+- **PQ enforcement:** a unit test inspects the transport of every constructed SDK client and credential provider (SQS,
+  S3, STS, web identity); the LMTP ClientHello is asserted to offer only TLS 1.3 and PQ groups; integration and e2e put
+  a PQ-only proxy in front of the emulator, so any classical-capable path fails.
+- **Coverage:** 100% unit-only statement coverage on `bridge`, `progress`, `lmtp`, `mailbox`, `address`,
+  `sesnotify`, `queue` and `awsclient`; at least 95% merged overall; a per-package ratchet.
+- **No skipping:** `t.Skip` and `testing.Short` are banned by lint, and CI fails on any skipped test in
+  `go test -json` output.
+- Test images are pinned by digest. The emulator image is built from AWS's GPG-signed package with the fingerprint
+  checked, and runs with telemetry off. Test configuration is copied into containers, never bind-mounted.
+- **Named tests and mutants:** an invariant-2 ordering test against a recording fake AWS layer; planted-defect
+  mutants for `NoSuchKey` treated as done without `completed`, an ignored h8 mismatch, an ignored hold tag, sending
+  past the declared SIZE, and a same-process redrive that must reach the DLQ again; `gremlins` efficacy ≥ 90%; a
+  hand-written classification table test; a reflection-leak test on `Address` with `fmt`; the canary in the
+  integration suite as well as the unit suite.
+- **Resources and artefacts:** a bounded-heap test at 40 MB; an e2e kill test asserting the grace-period bound
+  (§3.11); an uninstrumented smoke e2e on the release digest; integration tests asserting the SDK's S3 checksum
+  defaults.
+- **Skip detection:** a required-test manifest and minimum test counts.
+- Fixtures use `example.com` and `example.net`. Scrubbed real SES fixtures are a v1.0 requirement.
+
+## 11. Linting
+
+golangci-lint v2 with, beyond the standard set: `gosec`, `errorlint`, `bodyclose`, `contextcheck`, `noctx`,
+`revive`, `gocritic`, `modernize`, `nolintlint`, `exhaustive`, `forbidigo`, `sloglint`, `depguard` (dependency
+allowlist), `paralleltest`, `err113`, `wrapcheck` (adapters) and complexity limits; `gofumpt` and `gci`. Also
+`go mod tidy` and `go fix -diff` must be clean, `go vet`, actionlint, zizmor, shellcheck, hadolint, markdownlint,
+typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` will run exactly what CI runs.
+
+## 12. Roadmap
+
+| Phase | Deliverables | Exit criteria |
+|---|---|---|
+| 1. Scaffold | Governance, CI on an empty skeleton, Renovate | First agent PR merged; a gate-file PR blocked pending the owner |
+| 2. Core | `address`, `sesnotify`, `mailbox`, `lmtp` and `lmtpfake`, `progress`, `config` | 100% unit coverage on these; fuzz clean |
+| 3. Pipeline | `awsclient`, `objstore`, `queue`, `bridge`, `obs`, `main` | Every §9 case tested; canary test passes |
+| 4. Integration | Emulator, Dovecot, fault proxy, image e2e on both architectures | ≥ 95% merged coverage; contract tests pass on fake and real Dovecot |
+| 5. Release | ko, signing, attestations, release-please; v0.1.0 pre-release | Verification commands in the README work; reproducible digest |
+| 6. Agent operations | AI review, deterministic `gate` check, scheduled agents, settings drift | A Renovate patch merges with no human |
+| 7. v1.0.0 | Complete docs and examples | §13 acceptance criteria |
+
+## 13. v1.0.0 acceptance criteria
+
+1. Every upstream defect in §1 fixed and every §9 case covered by a test.
+2. CI, CodeQL, Scorecard, zizmor, govulncheck and dependency review green; Scorecard ≥ 8 is the goal.
+3. A signed multi-arch image on GHCR with SBOM and provenance; the README shows how to verify it.
+4. Documentation: configuration reference, AWS setup with IAM JSON, LMTP server notes, operations runbook (alerts,
+   DLQ redrive, the `config_conflict` release procedure, credential rotation), privacy statement.
+5. The §4 deployment contract holds.
+6. Release notes describe the duplicate-delivery window and the Sieve `duplicate` mitigation.
+
+## 14. Open questions
+
+- Whether objects stored by SES always contain the `X-SES-*` and `Authentication-Results` headers, and whether
+  SES delivers internationalised domains as U-labels or A-labels (and so whether `x/net/idna` is needed). Both need
+  a real SES send.
+- Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. If not, backoff after a redrive must
+  be computed differently.
+- Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
+  a personal-account repository, so the release flow needs another tag identity.
+- Whether release-please's commits are verified as the agent App.
+- Whether `objectKey` includes the rule's prefix; until settled, both forms are accepted and checked against
+  `S3_KEY_PREFIX`.
+- The exact S3 metadata names that identify SES client-side-encrypted objects, and how the
+  `AMAZON_SES_SETUP_NOTIFICATION` object should be documented for operators.
+- The design points marked **(open)** above: DLQ retention, `DLQ_URL` optional or required, the null sender,
+  dedupe persistence, the LRU bound, and LMTP `tls_policy` versus liveness.
