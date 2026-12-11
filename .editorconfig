@@ -14,7 +14,7 @@ indent_style = tab
 [*.md]
 trim_trailing_whitespace = false
 
-[{**/testdata/**,legacy/**}]
+[**/testdata/**]
 charset = unset
 end_of_line = unset
 insert_final_newline = unset

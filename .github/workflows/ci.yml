@@ -2,7 +2,9 @@ name: ci
 
 on:
   pull_request:
-    # edited: re-check the title when it changes.
+    # edited: re-check the title when it changes. Every job reruns, even for a description-only
+    # edit: the newest ci-ok on the head commit is the one the ruleset reads, and this run may have
+    # cancelled the previous one, so it can't pass on a subset of the checks.
     types: [opened, edited, reopened, synchronize]
   push:
     branches: [main]
@@ -48,8 +50,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Pinned by digest so a runner image update can't change the result. A third-party container
+      # step gets the runner's cache and artifact tokens, so review each Renovate bump's release
+      # diff, and never restore caches in this job.
       - name: shellcheck
-        run: shellcheck --version && shellcheck scripts/repo-settings tools/agent-commit/agent-commit
+        uses: docker://koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
+        with:
+          args: scripts/repo-settings tools/agent-commit/agent-commit
 
   go-policy:
     name: go-policy
@@ -68,7 +75,7 @@ jobs:
       - name: Nothing switches off post-quantum TLS
         run: |
           status=0
-          if git grep -n -I -i -e godebug -e 'go:debug' -- . ':!legacy/' ':!*.md' ':!.github/workflows/'; then
+          if git grep -n -I -i -e godebug -e 'go:debug' -- . ':!*.md' ':!.github/workflows/'; then
             echo "::error::GODEBUG settings are not allowed (AGENTS.md invariant 6)"; status=1
           fi
           while IFS= read -r f; do
@@ -76,7 +83,7 @@ jobs:
             if [ -z "$v" ] || [ "$(printf '%s\n' 1.24 "$v" | sort -V | head -n1)" != 1.24 ]; then
               echo "::error file=$f::go directive '$v' is missing or below 1.24"; status=1
             fi
-          done < <(git ls-files -- '*go.mod' '*go.work' ':!legacy/' ':!*testdata/*')
+          done < <(git ls-files -- '*go.mod' '*go.work' ':!*testdata/*')
           exit "$status"
 
   pr-title:
@@ -130,8 +137,6 @@ jobs:
           allow-licenses: >-
             MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0,
             LicenseRef-scancode-google-patent-license-golang
-          # Used only by legacy/ (scanner reports a proprietary LicenseRef); remove with legacy/.
-          allow-dependencies-licenses: pkg:golang/github.com/aws/aws-lambda-go
 
   # The only required check: jobs can change without editing the ruleset.
   ci-ok:

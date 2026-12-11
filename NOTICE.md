@@ -5,5 +5,5 @@ ses-lmtp-bridge started as a fork of
 imported at commit `77233300afb406b0078ed4b02628ff8ec6064768` (2026-04-27) with its full history.
 Both projects are MIT-licensed; see [LICENSE](LICENSE).
 
-The upstream code lives under [`legacy/`](legacy/) until the rewrite replaces it, and is then deleted.
-It is not built, linted or released from this repository.
+The upstream code was removed from the tree before the rewrite; it remains in the history
+(`git show 77233300afb406b0078ed4b02628ff8ec6064768:main.go`).

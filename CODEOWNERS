@@ -14,7 +14,6 @@
 /SECURITY.md              @bshaw
 /scripts/                 @bshaw
 /tools/                   @bshaw
-/legacy/                  @bshaw
 
 # Agent instructions and tooling: anything an agent or editor loads as instructions, hooks or servers,
 # at any depth.
@@ -29,6 +28,14 @@ GEMINI.md                 @bshaw
 .cursor/                  @bshaw
 .cursorrules              @bshaw
 .windsurfrules            @bshaw
+.clinerules               @bshaw
+.roo/                     @bshaw
+.kiro/                    @bshaw
+.junie/                   @bshaw
+.amazonq/                 @bshaw
+.continue/                @bshaw
+AGENT.md                  @bshaw
+.github/                  @bshaw
 .gitattributes            @bshaw
 
 # Configuration for the tools that enforce the gates, including files that would take precedence
