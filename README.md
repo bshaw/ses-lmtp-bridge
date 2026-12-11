@@ -2,8 +2,8 @@
 
 Delivers Amazon SES inbound mail (stored in S3, announced through SNS/SQS) to an LMTP server such as Dovecot.
 
-**Status: work in progress.** Nothing here is ready to run yet. The original implementation this project
-grew from is kept under [`legacy/`](legacy/) for reference; see [NOTICE.md](NOTICE.md).
+**Status: work in progress.** Nothing here is ready to run yet. See [NOTICE.md](NOTICE.md) for the project
+this grew from.
 
 > **Post-quantum only.** Every connection ses-lmtp-bridge makes (to AWS and to your LMTP server) uses TLS 1.3
 > with hybrid ML-KEM key exchange, and there is deliberately no way to turn this off, because mail captured in

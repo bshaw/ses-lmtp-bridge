@@ -38,7 +38,8 @@ len=$(LC_ALL=C.UTF-8; printf '%s' "${#headline}")
 [[ $headline =~ ^(feat|fix|docs|test|refactor|chore|ci|build)(\([a-z0-9._/-]+\))?!?:\ [a-z].*[^.]$ ]] \
   || die "subject must look like \"type(scope): add foo\": a type from AGENTS.md, lowercase imperative, no full stop"
 while IFS= read -r line; do
-  [[ ${#line} -le 72 ]] || die "body lines must be at most 72 characters"
+  len=$(LC_ALL=C.UTF-8; printf '%s' "${#line}")
+  [[ $len -le 72 ]] || die "body line is $len characters; the limit is 72"
 done <<<"$body"
 shopt -s nocasematch
 message="$headline"$'\n'"$body"
