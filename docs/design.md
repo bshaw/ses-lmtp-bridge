@@ -2,8 +2,9 @@
 
 This is the design that the implementation follows. [AGENTS.md](../AGENTS.md) holds the invariants and the rules
 for changing the repository; where this document and AGENTS.md disagree, AGENTS.md wins and this document gets
-fixed. Nothing described here is built yet. Where code differs from §3.6 (ordering) or §5 (security), the code is
-wrong, not this document; changing either section needs the owner.
+fixed. Nothing described here is built yet. Where code differs from "Outcome and ordering" or "Security", the
+code is wrong, not this document. Every change to this file needs the owner's review (CODEOWNERS); agents may
+edit it, on its own or together with the code and tests it describes (AGENTS.md).
 
 Items marked **(open)** are not settled; see [Open questions](#14-open-questions).
 
@@ -275,8 +276,7 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
   or from `HeadObject` when nothing needed fetching). `NoSuchKey` counts as success; `412` is temporary. An object
   with any `perm_failed` index, an unreadable tag or `seslmtp-hold` is never deleted; the bucket lifecycle rule is
   the backstop. There is no state tag under `delete`; the LRU is the only marker afterwards.
-- **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule. This takes the
-  place of "delete object" in invariant 2's completion step; the order is the same.
+- **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule.
 
 ### 3.8 Verdicts
 

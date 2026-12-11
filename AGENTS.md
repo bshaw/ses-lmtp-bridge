@@ -13,8 +13,8 @@ Dovecot. Scope: the daemon, its container image and its documentation. Nothing e
 
 1. Never log message bytes, headers, envelope addresses or server reply text.
 2. Per-recipient semantics. State transitions are delivered → tag → (DLQ remainder, only when nothing is
-   temporarily failed) → complete (delete the object, or tag it delivered under `retain`, only when every index
-   is delivered or dropped by policy) → delete SQS message, and **never in any other order**.
+   temporarily failed) → complete (delete the object, or add `seslmtp-state=delivered` under `retain`, only when
+   every index is delivered or dropped by policy) → delete SQS message, and **never in any other order**.
 3. A recipient whose tag says "delivered" is never delivered again.
 4. Temporary failures never delete the SQS message.
 5. Shutdown never sends the final `.` after the deadline has passed.
@@ -47,10 +47,15 @@ Once it exists, `make lint test integration e2e` runs exactly what CI runs.
 - **Commits go through `tools/agent-commit`**, which creates them through GitHub's API so they are signed as the
   agent App. Never `git push`; the agent has no push credential. Stage your changes, then run
   `tools/agent-commit/agent-commit -m "type(scope): subject"` on a branch (never `main`).
-- **Never edit gate files**: every path listed in [CODEOWNERS](CODEOWNERS) apart from the bootstrap `*` line.
-  That covers `.github/`, `.claude/`, `tools/`, `scripts/`, every `AGENTS.md` and `CLAUDE.md`, licences,
-  tool configuration (Renovate, linters, zizmor, gitleaks, release-please), delivery and ack ordering in
-  `internal/bridge/`, `internal/progress/` and `internal/mailbox/`, and coverage and size thresholds. Propose the change in an issue instead. The owner makes it.
+- **Never edit gate files**: every path listed in [CODEOWNERS](CODEOWNERS) apart from the bootstrap `*` line,
+  with the one exception below. That covers `.github/`, `.claude/`, `tools/`, `scripts/`, every `AGENTS.md` and
+  `CLAUDE.md`, licences, tool configuration (Renovate, linters, zizmor, gitleaks, release-please), delivery and
+  ack ordering in `internal/bridge/`, `internal/progress/` and `internal/mailbox/`, `docs/design.md`, and
+  coverage and size thresholds. Propose the change in an issue instead. The owner makes it.
+- **The exception is `docs/design.md`.** You may edit it, on its own or together with the code and tests it
+  describes; the owner reviews every such PR. List the sections you changed in the PR description, and call out
+  any change to "Outcome and ordering", "Completion policy", "Retention", "Shutdown" or "Security". Never change
+  the design to match code that breaks it: fix the code.
 - Don't skip, weaken or delete tests to make CI pass. `t.Skip` and `testing.Short` are banned.
 - Don't add runtime dependencies without the owner's approval (allowlisted licences only: MIT, BSD, Apache-2.0,
   ISC, MPL-2.0). Prefer the standard library.
