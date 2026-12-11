@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.go diff=golang
+# Test fixtures hold exact wire bytes (CRLF, bare LF, dots); never normalise them.
+**/testdata/** -text

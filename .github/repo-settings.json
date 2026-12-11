@@ -1,0 +1,207 @@
+{
+  "_comment": "Desired GitHub settings for this repo. Applied and checked for drift by scripts/repo-settings (owner, from a clean origin/main checkout). Bootstrap stage: 1 owner approval; ci-ok is the required check, accepted only from GitHub Actions (integration 15368), until the reviewer App's gate check joins it. Not managed here yet: the CodeQL Autofix setting and Dependabot malware alerts (UI-only toggle; the script prints UNCHECKED). tags-create has no bypass actor until the release tag identity is settled: GitHub rejects the GitHub Actions integration as a bypass actor on a personal repo.",
+  "repo": "bshaw/ses-lmtp-bridge",
+  "settings": {
+    "default_branch": "main",
+    "has_issues": true,
+    "has_wiki": false,
+    "has_projects": false,
+    "has_discussions": false,
+    "allow_squash_merge": true,
+    "allow_merge_commit": false,
+    "allow_rebase_merge": false,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "BLANK",
+    "allow_auto_merge": true,
+    "delete_branch_on_merge": true,
+    "allow_update_branch": true,
+    "web_commit_signoff_required": false,
+    "security_and_analysis": {
+      "secret_scanning": {
+        "status": "enabled"
+      },
+      "secret_scanning_push_protection": {
+        "status": "enabled"
+      },
+      "dependabot_security_updates": {
+        "status": "disabled"
+      }
+    }
+  },
+  "toggles": {
+    "vulnerability-alerts": true,
+    "private-vulnerability-reporting": true,
+    "immutable-releases": true
+  },
+  "actions": {
+    "permissions": {
+      "enabled": true,
+      "allowed_actions": "all",
+      "sha_pinning_required": true
+    },
+    "workflow": {
+      "default_workflow_permissions": "read",
+      "can_approve_pull_request_reviews": false
+    },
+    "fork_pr_contributor_approval": {
+      "approval_policy": "all_external_contributors"
+    }
+  },
+  "labels": [
+    {
+      "name": "needs-human",
+      "color": "b60205",
+      "description": "Owner veto: the gate never passes this PR (honoured only if the owner applied it)"
+    },
+    {
+      "name": "agent-ok",
+      "color": "0e8a16",
+      "description": "Owner allows agents to act on this issue (honoured only if the owner applied it)"
+    },
+    {
+      "name": "agent-proposal",
+      "color": "c5def5",
+      "description": "Opened by a scheduled improvement agent"
+    },
+    {
+      "name": "security",
+      "color": "d93f0b",
+      "description": "Security fix or vulnerability alert"
+    },
+    {
+      "name": "dependencies",
+      "color": "0366d6",
+      "description": "Dependency update"
+    }
+  ],
+  "environments": {
+    "agent": {
+      "reviewers": [],
+      "branches": [
+        "main"
+      ]
+    },
+    "reviewer": {
+      "reviewers": [],
+      "branches": [
+        "main"
+      ]
+    },
+    "ai": {
+      "reviewers": [],
+      "branches": [
+        "main"
+      ]
+    },
+    "release": {
+      "reviewers": [
+        {
+          "type": "User",
+          "id": 1311591
+        }
+      ],
+      "branches": [
+        "main"
+      ]
+    }
+  },
+  "rulesets": [
+    {
+      "name": "main",
+      "target": "branch",
+      "enforcement": "active",
+      "bypass_actors": [],
+      "conditions": {
+        "ref_name": {
+          "include": [
+            "refs/heads/main"
+          ],
+          "exclude": []
+        }
+      },
+      "rules": [
+        {
+          "type": "deletion"
+        },
+        {
+          "type": "non_fast_forward"
+        },
+        {
+          "type": "required_linear_history"
+        },
+        {
+          "type": "required_signatures"
+        },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "allowed_merge_methods": [
+              "squash"
+            ],
+            "dismiss_stale_reviews_on_push": true,
+            "require_code_owner_review": true,
+            "require_last_push_approval": false,
+            "require_extra_approval_for_unattributed_changes": false,
+            "required_approving_review_count": 1,
+            "required_review_thread_resolution": true,
+            "required_reviewers": []
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "do_not_enforce_on_create": false,
+            "required_status_checks": [
+              {
+                "context": "ci-ok",
+                "integration_id": 15368
+              }
+            ],
+            "strict_required_status_checks_policy": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "tags-create",
+      "target": "tag",
+      "enforcement": "active",
+      "conditions": {
+        "ref_name": {
+          "include": [
+            "~ALL"
+          ],
+          "exclude": []
+        }
+      },
+      "bypass_actors": [],
+      "rules": [
+        {
+          "type": "creation"
+        }
+      ]
+    },
+    {
+      "name": "tags-locked",
+      "target": "tag",
+      "enforcement": "active",
+      "conditions": {
+        "ref_name": {
+          "include": [
+            "~ALL"
+          ],
+          "exclude": []
+        }
+      },
+      "bypass_actors": [],
+      "rules": [
+        {
+          "type": "update"
+        },
+        {
+          "type": "deletion"
+        }
+      ]
+    }
+  ]
+}

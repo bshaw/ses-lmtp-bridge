@@ -1,0 +1,155 @@
+name: ci
+
+on:
+  pull_request:
+    # edited: re-check the title when it changes.
+    types: [opened, edited, reopened, synchronize]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint-workflows:
+    name: lint-workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out or read the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          persona: pedantic
+          advanced-security: false
+          online-audits: true # impostor-commit and ref-version-mismatch check the pins
+
+  lint-shell:
+    name: lint-shell
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out or read the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: shellcheck --version && shellcheck scripts/repo-settings tools/agent-commit/agent-commit
+
+  go-policy:
+    name: go-policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Invariant 6: go.mod and Go files aren't owner-reviewed (Renovate updates them), so
+      # nothing in them may switch off post-quantum TLS. GODEBUG settings (godebug lines,
+      # //go:debug, GODEBUG in code or images) can disable ML-KEM, and a go directive below
+      # 1.24 changes the TLS defaults.
+      - name: Nothing switches off post-quantum TLS
+        run: |
+          status=0
+          if git grep -n -I -i -e godebug -e 'go:debug' -- . ':!legacy/' ':!*.md' ':!.github/workflows/'; then
+            echo "::error::GODEBUG settings are not allowed (AGENTS.md invariant 6)"; status=1
+          fi
+          while IFS= read -r f; do
+            v=$(awk '$1 == "go" { print $2; exit }' "$f")
+            if [ -z "$v" ] || [ "$(printf '%s\n' 1.24 "$v" | sort -V | head -n1)" != 1.24 ]; then
+              echo "::error file=$f::go directive '$v' is missing or below 1.24"; status=1
+            fi
+          done < <(git ls-files -- '*go.mod' '*go.work' ':!legacy/' ':!*testdata/*')
+          exit "$status"
+
+  pr-title:
+    name: pr-title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read # read the PR title
+    steps:
+      # The squash commit message is the PR title (body blank), so it must follow the commit
+      # rules in AGENTS.md: a Conventional Commit type from the list, a short lowercase
+      # imperative subject without a trailing full stop, and at most 50 characters in total.
+      - name: Title is at most 50 characters
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          len=$(LC_ALL=C.UTF-8 bash -c 'printf %s "${#TITLE}"')
+          if [ "$len" -gt 50 ]; then echo "PR title is $len characters; the limit is 50"; exit 1; fi
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          subjectPattern: ^[a-z].*[^.]$
+          subjectPatternError: >-
+            The subject "{subject}" must start with a lowercase imperative verb
+            ("add foo", "remove bar") and must not end with a full stop.
+          types: |
+            feat
+            fix
+            docs
+            test
+            refactor
+            chore
+            ci
+            build
+
+  dependency-review:
+    name: dependency-review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # read the dependency diff
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          # The LicenseRef is the extra patent grant on golang.org/x/* and protobuf (BSD-3-Clause
+          # AND that grant); it adds rights, it restricts nothing.
+          allow-licenses: >-
+            MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0,
+            LicenseRef-scancode-google-patent-license-golang
+          # Used only by legacy/ (scanner reports a proprietary LicenseRef); remove with legacy/.
+          allow-dependencies-licenses: pkg:golang/github.com/aws/aws-lambda-go
+
+  # The only required check: jobs can change without editing the ruleset.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [lint-workflows, lint-shell, go-policy, pr-title, dependency-review]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
+        # PR-only jobs are skipped on push; on a pull request, every job must succeed.
+        run: |
+          for r in $RESULTS; do
+            if [ "$r" = success ]; then continue; fi
+            if [ "$r" = skipped ] && [ "$EVENT" != pull_request ]; then continue; fi
+            echo "a job ended with: $r"; exit 1
+          done

@@ -1,0 +1,72 @@
+# Bootstrap: until the deterministic `gate` check exists, every path needs the owner's review,
+# because a required approval alone could come from any App with write access. Remove this line
+# when `gate` becomes a required check; the gate files listed below stay owned.
+*                         @bshaw
+
+# Gate files: every change needs the owner's review. Later lines win, so the
+# entries below must stay a superset of the gate list in AGENTS.md.
+/.github/                 @bshaw
+/AGENTS.md                @bshaw
+/CLAUDE.md                @bshaw
+/CODEOWNERS               @bshaw
+/LICENSE                  @bshaw
+/NOTICE.md                @bshaw
+/SECURITY.md              @bshaw
+/scripts/                 @bshaw
+/tools/                   @bshaw
+/legacy/                  @bshaw
+
+# Agent instructions and tooling: anything an agent or editor loads as instructions, hooks or servers,
+# at any depth.
+.claude/                  @bshaw
+.mcp.json                 @bshaw
+.vscode/                  @bshaw
+AGENTS.md                 @bshaw
+CLAUDE.md                 @bshaw
+CLAUDE.local.md           @bshaw
+GEMINI.md                 @bshaw
+.gemini/                  @bshaw
+.cursor/                  @bshaw
+.cursorrules              @bshaw
+.windsurfrules            @bshaw
+.gitattributes            @bshaw
+
+# Configuration for the tools that enforce the gates, including files that would take precedence
+# over the owned ones (Renovate reads the first config file it finds; zizmor reads a root config).
+/renovate.json            @bshaw
+/renovate.jsonc           @bshaw
+/renovate.json5           @bshaw
+/.renovaterc              @bshaw
+/.renovaterc.json         @bshaw
+/.renovaterc.json5        @bshaw
+/.renovaterc.jsonc        @bshaw
+/.gitlab/                 @bshaw
+/package.json             @bshaw
+/.golangci.yml            @bshaw
+/.golangci.yaml           @bshaw
+/.golangci.toml           @bshaw
+/.golangci.json           @bshaw
+/.gitleaks.toml           @bshaw
+/.gitleaksignore          @bshaw
+/zizmor.yml               @bshaw
+/zizmor.yaml              @bshaw
+/.zizmor.yml              @bshaw
+/.zizmor.yaml             @bshaw
+/.shellcheckrc            @bshaw
+/.coderabbit.yml          @bshaw
+/.coderabbit.yaml         @bshaw
+/release-please-config.json    @bshaw
+/.release-please-manifest.json @bshaw
+/Makefile                 @bshaw
+/Containerfile            @bshaw
+/Dockerfile               @bshaw
+/build                    @bshaw
+/build.sh                 @bshaw
+/test/images/             @bshaw
+/coverage-thresholds.txt  @bshaw
+/size-budget.txt          @bshaw
+
+# Delivery, acknowledgement ordering and progress state.
+/internal/bridge/         @bshaw
+/internal/progress/       @bshaw
+/internal/mailbox/        @bshaw
