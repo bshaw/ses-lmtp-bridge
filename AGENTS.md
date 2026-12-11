@@ -30,7 +30,7 @@ There is no build yet. Until the `Makefile` lands, the checks are:
 - `scripts/repo-settings --check`: compare live GitHub settings with `.github/repo-settings.json`. Owner only, with
   an admin token, and only from a clean checkout of `origin/main`. Never run it from a PR branch.
 - shellcheck, using the image CI pins in `.github/workflows/ci.yml` (a different local version can disagree):
-  `podman run --rm -v "$PWD:/mnt:ro,Z" <image@digest from ci.yml> scripts/repo-settings tools/agent-commit/agent-commit`
+  `podman run --rm --security-opt label=disable -v "$PWD:/mnt:ro" <image@digest from ci.yml> scripts/repo-settings tools/agent-commit/agent-commit`
 
 Once it exists, `make lint test integration e2e` runs exactly what CI runs.
 

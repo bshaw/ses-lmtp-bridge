@@ -28,6 +28,12 @@ GEMINI.md                 @bshaw
 .cursor/                  @bshaw
 .cursorrules              @bshaw
 .windsurfrules            @bshaw
+.windsurf/                @bshaw
+.aider*                   @bshaw
+CONVENTIONS.md            @bshaw
+.codex/                   @bshaw
+.agents/                  @bshaw
+.devcontainer/            @bshaw
 .clinerules               @bshaw
 .roo/                     @bshaw
 .kiro/                    @bshaw
