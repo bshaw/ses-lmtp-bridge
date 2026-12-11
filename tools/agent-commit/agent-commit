@@ -58,8 +58,9 @@ trap 'rm -rf "$work"' EXIT
 while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
   read -r old_mode new_mode _ new_sha status <<<"${meta#:}"
   # jq would replace invalid UTF-8 with U+FFFD, so GitHub would write another path.
-  printf '%s' "$path" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 && [[ $path != *[[:cntrl:]]* ]] \
-    || die "a staged path isn't valid UTF-8 or contains control characters; rename it"
+  if ! printf '%s' "$path" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || [[ $path == *[[:cntrl:]]* ]]; then
+    die "a staged path isn't valid UTF-8 or contains control characters; rename it"
+  fi
   case $status in
     D)
       [[ $old_mode == 100644 ]] \
