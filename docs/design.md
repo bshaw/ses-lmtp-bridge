@@ -59,9 +59,10 @@ through a limit of 1 MiB, the SQS maximum.
   `topicArn`. Anything else is `unsupported_notification`.
 - **`receipt.recipients` is the only recipient list.** It holds the envelope recipients the receipt rule matched,
   including Bcc, and excludes other domains. Recipients are never taken from `To:`, `Cc:` or `mail.destination`.
-- `mail.source` is the envelope sender, used for `MAIL FROM`. An empty, missing or null source, or exactly `<>`,
-  becomes `MAIL FROM:<>`, because SES's rendering of a null sender isn't documented; any other value containing `<`
-  or `>` is `bad_notification`. The first real SES test send confirms which form SES uses.
+- `mail.source` is the envelope sender, used for `MAIL FROM`. An empty source or exactly `<>` becomes
+  `MAIL FROM:<>`, because SES's rendering of a null sender isn't documented; any other value containing `<` or `>`
+  is `bad_notification`. A missing or JSON `null` `mail.source` is also `bad_notification`: SES always sends the
+  field. The first real SES test send confirms which form SES uses.
 - `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+`
   with a length cap at parse time; anything else is `bad_notification`. The RFC 5322 Message-ID
   (`mail.commonHeaders.messageId`) is never logged.
@@ -517,7 +518,7 @@ case without one. Numbers are stable: new cases are appended.
 | 9 | Recipient with `+detail` | Lookup strips it; `RCPT TO` keeps it (configurable) |
 | 10 | Mixed-case recipient or domain | Case-insensitive match |
 | 11 | UTF-8 local part, server without SMTPUTF8 | Permanent → DLQ |
-| 12 | Null sender (bounce or DSN): empty, missing, null or exactly `<>` | `MAIL FROM:<>` |
+| 12 | Null sender (bounce or DSN): empty or exactly `<>` (missing or `null` is `bad_notification`) | `MAIL FROM:<>` |
 | 13 | 40 MB message | Streams; heartbeat extends visibility; delivered |
 | 14 | Larger than the server's advertised SIZE | DLQ `too_large` |
 | 15 | Malformed MIME, binary garbage, NULs | Delivered byte for byte after CRLF and dot handling |
