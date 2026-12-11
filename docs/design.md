@@ -90,7 +90,10 @@ case in §9.
   `CONCURRENCY`; a larger batch is allowed only because every held receipt handle is heartbeated.
 - **Visibility heartbeat:** while a message is in progress, `ChangeMessageVisibility` keeps it hidden. The queue's
   visibility timeout is read with `GetQueueAttributes`, not configured. The heartbeat stops before SQS's 12-hour cap
-  (counted from the first receive) and releases the message with the backoff below.
+  and releases the message with the backoff below. AWS documents the cap as "12 hours from when the message is first
+  received", and extending the timeout doesn't reset it, so the bridge counts from the first receive. Whether a later
+  receive of the same message gets a fresh 12 hours isn't documented; counting from the first receive is safe either
+  way.
 - **AWS errors** back off exponentially with jitter and never hot-loop. Credential and permission errors log
   loudly, back off longer and eventually fail liveness, so the pod restarts and re-reads its credentials. Clock
   skew (`RequestExpired`, `RequestTimeTooSkewed`) gets a specific log hinting at NTP.
@@ -191,7 +194,9 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
   is in neither the source queue nor the DLQ (match `bridge_ses_message_id`); remove `seslmtp-hold` and `seslmtp-v1`
   together in one `PutObjectTagging`; then redrive the conflicting notification, which starts fresh.
 - **Capacity:** before any LMTP connection, the tag set after our write must fit in S3's 10 tags (our existing
-  `seslmtp-v1` reuses its slot; `retain` needs one more). Otherwise DLQ `tag_capacity`, object kept.
+  `seslmtp-v1` reuses its slot; `retain` needs one more). Otherwise DLQ `tag_capacity`, object kept. `seslmtp-hold`
+  isn't counted, because it's only written on a conflict: on an object that already has no room for it, a conflict
+  always ends in `hold_failed`.
 - A tag write can fail after a successful delivery, so a duplicate remains possible in that narrow window. That's
   documented; Sieve's `duplicate` extension (RFC 7352) on the LMTP server is the recommended second line of
   defence. An external dedupe store was rejected: more infrastructure, and the process is stateless by design.
@@ -270,7 +275,8 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
   or from `HeadObject` when nothing needed fetching). `NoSuchKey` counts as success; `412` is temporary. An object
   with any `perm_failed` index, an unreadable tag or `seslmtp-hold` is never deleted; the bucket lifecycle rule is
   the backstop. There is no state tag under `delete`; the LRU is the only marker afterwards.
-- **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule.
+- **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule. This takes the
+  place of "delete object" in invariant 2's completion step; the order is the same.
 
 ### 3.8 Verdicts
 
@@ -300,17 +306,22 @@ policy. Verdict counts are metrics (status only).
 The object must outlive every retry and one redrive cycle.
 
 - **Retry horizon** H = the sum over `maxReceiveCount` attempts of max(backoff for that attempt, visibility timeout),
-  using the configured `BACKOFF_CAP`; roughly `maxReceiveCount × max(cap, visibility)`.
+  using the configured `BACKOFF_CAP`; roughly `maxReceiveCount × max(cap, visibility)`. H leaves out time spent
+  processing: a heartbeated attempt can hold a message for up to 12 hours, so H underestimates when attempts run
+  long. Normal attempts take seconds, which is why it's left out.
 - **Invariant:** S3 lifecycle ≥ source retention + DLQ retention + H + 2 days. An explicit DLQ send starts a fresh
   retention clock, and AWS treats a redriven message as new, so one redrive cycle is the most this can cover.
-- Source retention ≥ H, so automatic redrive happens before expiry.
+- **Source retention ≥ H**, so SQS moves a failing message to the DLQ before it can expire. Otherwise a message can
+  expire unnoticed and the lifecycle rule later deletes its object: silent loss. Since SQS retention is at most 14
+  days, H must also be at most 14 days; for example, visibility 30 min × `maxReceiveCount` 1000 gives H ≈ 21 days,
+  which can't work.
 - On a standard queue, a message SQS moves to the DLQ automatically keeps its original enqueue time, so its DLQ
   expiry counts from then. Whether to require DLQ retention > source retention plus a response window is
   **(open)**.
 - The operator declares the lifecycle as `S3_LIFECYCLE_DAYS` (the bridge can't read it). It's required when
   `DLQ_URL` is set. Start-up and `--check-config` read both queues' attributes, compute H and the minimum, log
-  them, and fail if `S3_LIFECYCLE_DAYS` ≤ H + 2 days or the source queue has no redrive policy. They warn, with a
-  metric, if `S3_LIFECYCLE_DAYS` is below the minimum above or source retention is below H.
+  them, and **fail** if the source queue has no redrive policy, source retention is below H, or
+  `S3_LIFECYCLE_DAYS` ≤ H + 2 days. They warn, with a metric, if `S3_LIFECYCLE_DAYS` is below the full minimum above.
 - `bridge_redrive_by` = `mail.timestamp` + lifecycle − H − 2 days. Messages moved automatically by SQS carry no
   such attribute; their deadline is the DLQ's own expiry.
 - **Worked example:** visibility 5 min, `BACKOFF_CAP` 5 min, `maxReceiveCount` 1000 → H ≈ 3.5 days; with 14-day
@@ -373,7 +384,9 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
   no opt-out. Allowed groups: `X25519MLKEM768` (default), `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. Any other
   value in `LMTP_TLS_GROUPS` is a config error.
 - AWS clients (SQS, S3, STS and the SDK credential providers) use one custom HTTP transport with those groups, built
-  so the SDK keeps its retries and timeouts. Endpoints checked in December 2026 negotiated `X25519MLKEM768`.
+  so the SDK keeps its retries and timeouts. A probe on 2026-12-10 with Go 1.27 `crypto/tls`
+  offering only `X25519MLKEM768` completed handshakes with SQS, S3 and STS endpoints in two regions, each
+  negotiating `X25519MLKEM768`.
 - The negotiated group is exported as a metric label, and the bridge **fails closed** if a non-PQ group is ever
   negotiated. A server or proxy without ML-KEM gets a `tls_policy` error; whether a persistent
   `tls_policy` error on the LMTP side fails `/healthz` is **(open)**, see §7.
@@ -392,7 +405,9 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
 
 - **Logged:** SES and SQS message IDs, receive count, sizes, recipient counts and indices, reason codes, durations,
   SMTP basic and enhanced codes, error classes. h8 (§3.4) lives only in the S3 tag: it's a hash of the addresses and
-  is never logged, exported as a metric or put in DLQ attributes.
+  is never logged, exported as a metric or put in DLQ attributes. It hides nothing from anyone who can read the tags:
+  addresses are easy to guess, so a 32-bit hash can confirm a guessed recipient list. That's acceptable because
+  anyone who can read the tags can also read the message.
 - **Never logged:** message bytes, headers, envelope sender or recipients, the SES `mail` object, S3 object
   contents, or LMTP reply text.
 - By construction: `address.Address` keeps its value unexported, and `String`, `GoString`, `Format` and `LogValue`
@@ -508,7 +523,7 @@ case without one. Numbers are stable: new cases are appended.
 | 30 | Greeting not 220, or LHLO rejected | Temporary; connection error metric |
 | 31 | Connection dropped after DATA, before every reply | Unreplied recipients are temporary |
 | 32 | Config error at start-up | Exit non-zero with a clear message that cites entries by line or index, never by value |
-| 33 | CR, LF or `<>` in a recipient or `mail.source` | DLQ `bad_notification`; no bytes sent to LMTP |
+| 33 | CR, LF or `<>` in a recipient or `mail.source` (except a whole `mail.source` of `<>`, see §2.2, **(open)**) | DLQ `bad_notification`; no bytes sent to LMTP |
 | 34 | Same recipient twice, or two aliases with one target | Deduped (§3.3) |
 | 35 | Two workers receive SNS duplicates of one message | The per-object lock serialises them; the second finds the tags |
 | 36 | Heartbeat fails with an invalid receipt handle | Abort before `.`; no tag, no delete |
