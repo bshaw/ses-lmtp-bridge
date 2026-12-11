@@ -13,8 +13,8 @@ Dovecot. Scope: the daemon, its container image and its documentation. Nothing e
 
 1. Never log message bytes, headers, envelope addresses or server reply text.
 2. Per-recipient semantics. State transitions are delivered → tag → (DLQ remainder, only when nothing is
-   temporarily failed) → complete (delete object, only when every index is delivered or dropped by policy) →
-   delete SQS message, and **never in any other order**.
+   temporarily failed) → complete (delete the object, or tag it delivered under `retain`, only when every index
+   is delivered or dropped by policy) → delete SQS message, and **never in any other order**.
 3. A recipient whose tag says "delivered" is never delivered again.
 4. Temporary failures never delete the SQS message.
 5. Shutdown never sends the final `.` after the deadline has passed.

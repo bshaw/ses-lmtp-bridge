@@ -83,3 +83,6 @@ AGENT.md                  @bshaw
 /internal/bridge/         @bshaw
 /internal/progress/       @bshaw
 /internal/mailbox/        @bshaw
+
+# Design: ordering (§3.6) and security (§5) changes need the owner.
+/docs/design.md           @bshaw
