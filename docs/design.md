@@ -61,8 +61,11 @@ through a limit of 1 MiB, the SQS maximum.
   including Bcc, and excludes other domains. Recipients are never taken from `To:`, `Cc:` or `mail.destination`.
 - `mail.source` is the envelope sender, used for `MAIL FROM`. An empty source or exactly `<>` becomes
   `MAIL FROM:<>`, because SES's rendering of a null sender isn't documented; any other value containing `<` or `>`
-  is `bad_notification`. A missing or JSON `null` `mail.source` is also `bad_notification`: SES is expected always
-  to send the field. A real SES send of a message with an empty sender confirms which form SES uses (§14).
+  is `bad_notification`. Other senders get only the §5.3 character and length checks, not the recipient grammar
+  (real senders include address literals and non-RFC dot-strings such as `a..b@`), and need a non-empty local part
+  and domain around their last `@`; anything else is `bad_notification`. A missing or JSON `null` `mail.source` is
+  also `bad_notification`: SES is expected always to send the field. A real SES send of a message with an empty
+  sender confirms which form SES uses (§14).
 - `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+`
   with a length cap at parse time; anything else is `bad_notification`. The RFC 5322 Message-ID
   (`mail.commonHeaders.messageId`) is never logged.
@@ -130,8 +133,11 @@ domains:              # optional per-domain catch-all, off by default
 unknown_recipient_policy: deliver_known   # deliver_known | dlq | drop
 ```
 
-- **Normalisation:** the domain is compared lowercase as an IDNA A-label. The local part is compared
-  case-insensitively by default (configurable).
+- **Normalisation:** the domain is compared case-insensitively. The local part is compared case-insensitively by
+  default (configurable). Only ASCII letters are folded: Unicode lowercasing maps some non-ASCII letters onto ASCII
+  ones (KELVIN SIGN onto `k`), which would let a different address match. Non-ASCII characters compare exactly,
+  with no Unicode normalisation, and domains aren't converted to IDNA A-labels, so a U-label matches only the
+  identical U-label (§14).
 - **Subaddressing:** the lookup strips `+detail` (delimiter configurable, default `+`). `RCPT TO` is the mapped
   target with the original detail re-attached when `PRESERVE_DETAIL=true` (the default), or the bare target when
   it's false, so the server's own delimiter handling and Sieve `:detail` keep working.
@@ -424,8 +430,9 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
 - **Never logged:** message bytes, headers, envelope sender or recipients, the SES `mail` object, S3 object
   contents, or LMTP reply text.
 - By construction: `address.Address` keeps its value unexported, and `String`, `GoString`, `Format` and `LogValue`
-  all return a redacted form such as `addr#3`; only `lmtp` (through `Wire()`) and `mailbox` see the raw value, and
-  `progress` gets h8 from a digest function in `address` that returns only the hash. There is no other raw accessor. The
+  all return a redacted form such as `[address]`; only `lmtp` sees the raw value (through `Wire()`). `mailbox` matches
+  through opaque lookup keys and a same-address check, and `progress` gets h8 from a digest function in `address` that
+  returns only the hash. There is no other raw accessor. The
   reply parser drops text. A lint rule bans `fmt.Print*`, the `log` package and direct `slog` calls outside
   `internal/obs`.
 - The **canary test** runs the whole pipeline with distinctive addresses, subject and body, on every error path and
@@ -437,9 +444,13 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
 - **Egress:** AWS endpoints and the LMTP server. **Ingress:** one HTTP port with `/metrics`, `/healthz` and
   `/readyz`, GET only, with header timeouts and a body limit. No pprof unless `DEBUG_PPROF` is set, and then only on a
   loopback listener, never the metrics port.
-- **Input validation:** addresses containing CR, LF, NUL, `<`, `>`, unquoted spaces, or exceeding RFC 5321 length
-  limits are `bad_notification`, and no bytes reach LMTP. The one exception is a `mail.source` of exactly `<>`,
-  which is the null sender (§2.2). The trace-header value is charset-checked.
+- **Input validation:** addresses containing CR, LF, NUL or any other C0 or C1 control character, DEL, `<`, `>`,
+  unquoted spaces, non-ASCII space, format (bidi, zero-width) or line and paragraph separator characters, or
+  exceeding the 254-octet path limit are `bad_notification`, and no bytes reach LMTP. Recipients must also match the
+  RFC 5321 Mailbox grammar with RFC 6531 UTF-8, no address literals, and the 64-octet local-part and 63-octet ASCII
+  label limits. Senders get only the checks above (§2.2): bounce senders (SRS, VERP) often have longer local parts. The
+  one exception is an empty `mail.source` or one of exactly `<>`, which is the null sender (§2.2). The trace-header
+  value is charset-checked.
 - The image has no shell or package manager, runs as UID 65532 with a read-only root filesystem, no capabilities
   and the `RuntimeDefault` seccomp profile. The binary writes nothing to disk (invariant 7); the only state is the
   in-memory LRU.
@@ -631,8 +642,8 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
 ## 14. Open questions
 
 - Whether objects stored by SES always contain the `X-SES-*` and `Authentication-Results` headers, and whether
-  SES delivers internationalised domains as U-labels or A-labels (and so whether `x/net/idna` is needed). Both need
-  a real SES send.
+  SES delivers internationalised domains as U-labels or A-labels (and so whether `x/net/idna` is needed, and
+  whether non-ASCII local parts should be case-folded or normalised, §3.3). Both need a real SES send.
 - How SES writes an empty envelope sender in `mail.source` (§2.2), including whether it ever leaves the field out.
   The test send must have an empty sender; an ordinary message doesn't answer it. The simplest repeatable way is to
   send straight to the SES inbound endpoint for the region with an empty `MAIL FROM` (for example
@@ -642,9 +653,9 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   `bad_notification`. Its object is kept, so nothing is lost as long as the parser is fixed and the messages are
   redriven before the DLQ message expires (DLQ retention after the send, at most 14 days) or `bridge_redrive_by`
   passes, whichever is first (§3.10). After that the notification is gone and the object stays unreferenced until the
-  lifecycle rule deletes it. A non-empty form without brackets (such as `MAILER-DAEMON`) is worse, because it doesn't
-  reach the DLQ as `bad_notification`: the bridge sends it as the envelope sender, so the message is delivered with
-  the wrong sender or rejected by the LMTP server.
+  lifecycle rule deletes it. A non-empty form without brackets or an `@` (such as `MAILER-DAEMON`) is
+  `bad_notification` too, with the same recovery. One with an `@` but no brackets would be sent as the envelope
+  sender, so the message would be delivered with the wrong sender.
 - Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. If not, backoff after a redrive must
   be computed differently.
 - Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
