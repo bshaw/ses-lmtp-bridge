@@ -5,9 +5,10 @@ package main
 import (
 	"bytes"
 	"runtime/debug"
-	"strings"
 	"testing"
 )
+
+const usage = "Usage of ses-lmtp-bridge:\n  -version\n    \tprint the version and exit\n"
 
 func TestRun(t *testing.T) {
 	t.Parallel()
@@ -15,49 +16,51 @@ func TestRun(t *testing.T) {
 		name       string
 		args       []string
 		wantCode   int
-		wantStdout string // prefix; empty means stdout must be empty
-		wantStderr string
-		exactErr   bool // wantStderr must match exactly
+		wantStdout string // exact, except for "version"
+		wantStderr string // exact
 	}{
-		{name: "version", args: []string{"--version"}, wantCode: exitOK, wantStdout: "ses-lmtp-bridge "},
-		{name: "help", args: []string{"--help"}, wantCode: exitOK, wantStdout: "Usage of ses-lmtp-bridge:\n  -version"},
-		{name: "short help", args: []string{"-h"}, wantCode: exitOK, wantStdout: "Usage of ses-lmtp-bridge:\n  -version"},
+		{name: "version", args: []string{"--version"}, wantCode: exitOK},
+		{name: "help", args: []string{"--help"}, wantCode: exitOK, wantStdout: usage},
+		{name: "short help", args: []string{"-h"}, wantCode: exitOK, wantStdout: usage},
 		{
 			name: "unknown flag", args: []string{"--nope"}, wantCode: exitUsage,
-			wantStderr: "flag provided but not defined: -nope\nUsage of ses-lmtp-bridge:\n  -version",
+			wantStderr: "flag provided but not defined: -nope\n" + usage,
 		},
 		{
 			name: "positional argument", args: []string{"serve"}, wantCode: exitUsage,
-			wantStderr: "unexpected argument \"serve\"\nUsage of ses-lmtp-bridge:\n  -version",
+			wantStderr: "ses-lmtp-bridge: unexpected argument \"serve\"\n" + usage,
 		},
 		{
 			name: "no arguments", args: nil, wantCode: exitError,
-			wantStderr: "ses-lmtp-bridge: the bridge is not implemented yet\n", exactErr: true,
+			wantStderr: "ses-lmtp-bridge: the bridge is not implemented yet\n",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			code := run(tt.args, &stdout, &stderr)
-			if code != tt.wantCode {
+			if code := run(tt.args, &stdout, &stderr); code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
 			}
-			got := stdout.String()
-			if tt.wantStdout == "" && got != "" {
-				t.Errorf("stdout = %q, want it empty", got)
+			if tt.name == "version" {
+				checkVersionLine(t, stdout.String())
+			} else if got := stdout.String(); got != tt.wantStdout {
+				t.Errorf("stdout = %q, want %q", got, tt.wantStdout)
 			}
-			if tt.wantStdout != "" && (!strings.HasPrefix(got, tt.wantStdout) || !strings.HasSuffix(got, "\n") ||
-				len(strings.TrimSpace(strings.TrimPrefix(got, tt.wantStdout))) == 0) {
-				t.Errorf("stdout = %q, want %q followed by a version and a newline", got, tt.wantStdout)
-			}
-			if got := stderr.String(); !strings.Contains(got, tt.wantStderr) {
-				t.Errorf("stderr = %q, want it to contain %q", got, tt.wantStderr)
-			}
-			if (tt.exactErr || tt.wantStderr == "") && stderr.String() != tt.wantStderr {
-				t.Errorf("stderr = %q, want exactly %q", stderr.String(), tt.wantStderr)
+			if got := stderr.String(); got != tt.wantStderr {
+				t.Errorf("stderr = %q, want %q", got, tt.wantStderr)
 			}
 		})
+	}
+}
+
+// checkVersionLine checks for one line, "ses-lmtp-bridge <version>", where the version is
+// whatever buildVersion reports (TestPickVersion covers how it is chosen).
+func checkVersionLine(t *testing.T, got string) {
+	t.Helper()
+	want := "ses-lmtp-bridge " + buildVersion() + "\n"
+	if got != want || buildVersion() == "" {
+		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }
 
