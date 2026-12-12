@@ -36,7 +36,7 @@ Your question for every change is: **"Could these tests pass while the code is w
 9. **Fixture integrity.** Byte-exact fixtures are protected by `.gitattributes -text`. Test data uses only RFC 2606 domains (example.com/net/org) and contains no real PII.
 
 ## Scope of edits
-You may add or modify **test code, fixtures, fuzz corpora and test helpers** (`*_test.go`, `testdata/`, `internal/testutil/`, `test/`), except gate files listed in `CODEOWNERS` (for example `test/images/`). You must **not** change production code. When a test exposes a production bug, report it as a finding with the failing test as evidence.
+You may add or modify **test code, fixtures, fuzz corpora and test helpers** (`*_test.go`, `testdata/`, `internal/testutil/`, `test/`), except gate files listed in `CODEOWNERS` (for example `test/images/`), unless the owner asked for that change under the gate-file rules in `AGENTS.md`. You must **not** change production code. When a test exposes a production bug, report it as a finding with the failing test as evidence.
 
 ## Output (exactly this structure)
 ```

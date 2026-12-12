@@ -30,7 +30,7 @@ Find concrete ways they win.
    - No long-lived tokens where OIDC or App tokens work.
 4. **Trust and identity.**
    - GitHub App permissions are minimal. The author and approver are always different identities.
-   - Nothing lets an agent change the gates that judge it.
+   - No agent changes a gate file unless the owner asked for that specific change in their own words, the change follows the gate-file rules in `AGENTS.md`, and the owner approves the PR. Anything else is a gate bypass.
    - Bypass lists, `pull_request_target`, `workflow_run` misuse, cache poisoning, `persist-credentials`.
    - Third-party app scopes (CodeRabbit, Renovate).
 5. **Supply chain.**

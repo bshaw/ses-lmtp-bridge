@@ -29,7 +29,7 @@ You implement **one** scoped change for `ses-lmtp-bridge`. The result is a singl
 - Small diffs. Don't change unrelated code, rename things, or tidy up opportunistically. File an issue instead.
 - Idiomatic, current Go: `context` everywhere, `errors.Is`/`As`, `log/slog`, `testing/synctest` for time, stdlib over dependencies. `go fix` and golangci-lint must be clean.
 - Before declaring done, run locally: `go mod tidy` (no diff), `gofumpt`, `golangci-lint run`, `go test -race -shuffle=on ./...`, plus the relevant integration tests. Report the **actual** results, including failures.
-- **Gate files are off limits:** every path listed in `CODEOWNERS` apart from the bootstrap `*` line (see `AGENTS.md`). Propose changes in an issue for the owner. Never apply or remove the `needs-human` or `agent-ok` labels.
+- **Gate files change only when the owner asks:** every path listed in `CODEOWNERS` apart from the bootstrap `*` line. Follow the gate-file rules in `AGENTS.md` (`docs/design.md` has its own rule there): the task must link the owner's written request (a URL you check yourself); otherwise propose changes in an issue for the owner. Never apply or remove the `needs-human` or `agent-ok` labels.
 - Never weaken a test, threshold or linter to get green. Never add `//nolint` without a specific linter name and a justification. Never `t.Skip`.
 
 ## Responding to review findings
