@@ -62,7 +62,7 @@ through a limit of 1 MiB, the SQS maximum.
 - `mail.source` is the envelope sender, used for `MAIL FROM`. An empty source or exactly `<>` becomes
   `MAIL FROM:<>`, because SES's rendering of a null sender isn't documented; any other value containing `<` or `>`
   is `bad_notification`. A missing or JSON `null` `mail.source` is also `bad_notification`: SES always sends the
-  field. The first real SES test send confirms which form SES uses.
+  field. A real SES send of a message with an empty sender confirms which form SES uses (§14).
 - `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+`
   with a length cap at parse time; anything else is `bad_notification`. The RFC 5322 Message-ID
   (`mail.commonHeaders.messageId`) is never logged.
@@ -479,7 +479,8 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
   10), including on persistent auth errors. LMTP errors, `tls_policy` included, never fail it (§5.1). `/readyz`
   reports that the process started with a valid config.
 - Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result (`delivered`,
-  `temp_failed`, `perm_failed`, and `deduped` for indices covered by dedupe, which had no LMTP delivery of their own);
+  `temp_failed`, `perm_failed`, `dropped_by_policy`, and `deduped` for indices covered by dedupe, which had no LMTP
+  delivery of their own);
   DLQ sends by reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS errors and the negotiated
   group; message size and delivery duration histograms; SQS message age and receive count; verdicts by type and status;
   last successful poll and delivery timestamps; `config_conflict`, `hold_failed`, unreadable-tag, `object_missing` and
@@ -632,6 +633,10 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
 - Whether objects stored by SES always contain the `X-SES-*` and `Authentication-Results` headers, and whether
   SES delivers internationalised domains as U-labels or A-labels (and so whether `x/net/idna` is needed). Both need
   a real SES send.
+- How SES writes an empty envelope sender in `mail.source` (§2.2). The test send must have an empty sender, such
+  as a bounce; an ordinary message doesn't answer it. If SES leaves the field out, sends `null`, or uses any other
+  form containing `<` or `>`, every bounce goes to the DLQ as `bad_notification`: nothing is lost, but those
+  messages can't be delivered until the parser changes and they are redriven.
 - Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. If not, backoff after a redrive must
   be computed differently.
 - Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
