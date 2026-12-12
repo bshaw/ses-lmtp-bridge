@@ -1,0 +1,143 @@
+# golangci-lint v2 configuration (design §11). Gate file: changes need the owner.
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - contextcheck
+    - cyclop
+    - depguard
+    - err113
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gocognit
+    - gocritic
+    - gosec
+    - misspell
+    - modernize
+    - noctx
+    - nolintlint
+    - paralleltest
+    - perfsprint
+    - revive
+    - sloglint
+    - thelper
+    - tparallel
+    - usestdlibvars
+    - wrapcheck
+
+  settings:
+    errcheck:
+      # Blank assignments aren't reported: `_ = conn.Close()` marks a deliberately ignored error
+      # and stays visible in review.
+      check-type-assertions: true
+
+    cyclop:
+      max-complexity: 15
+    gocognit:
+      min-complexity: 20
+
+    depguard:
+      rules:
+        # Adding a dependency is a visible gate-file change: extend this list in the same PR.
+        all:
+          list-mode: strict
+          files: ["$all"]
+          allow:
+            - $gostd
+            # Exact module path and its packages: a bare prefix would also allow ses-lmtp-bridge-*.
+            - github.com/bshaw/ses-lmtp-bridge$
+            - github.com/bshaw/ses-lmtp-bridge/
+
+    exhaustive:
+      default-signifies-exhaustive: false
+
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # Privacy (design §5.2): only internal/obs writes logs or to the process streams. Every rule in
+        # this group has a message starting "privacy:"; the internal/obs exclusion below matches on it.
+        - pattern: ^fmt\.Print(f|ln)?$
+          msg: "privacy: write output through internal/obs (design §5.2)"
+        - pattern: ^print(ln)?$
+          msg: "privacy: write output through internal/obs (design §5.2)"
+        - pattern: ^os\.(Stdout|Stderr|NewFile)$
+          msg: "privacy: only cmd/ and internal/obs may use the process streams (design §5.2)"
+        - pattern: ^syscall\.Write$
+          msg: "privacy: only internal/obs may write to the process streams (design §5.2)"
+        - pattern: ^debug\.(PrintStack|WriteHeapDump)$
+          pkg: ^runtime/debug$
+          msg: "privacy: stack and heap dumps can contain mail data (design §5.2)"
+        - pattern: .*
+          pkg: ^log(/syslog)?$
+          msg: "privacy: use internal/obs, not the log package (design §5.2)"
+        # No slog outside internal/obs (design §5.2): obs hands out a logger that takes only safe types.
+        # The one exception (exclusions below) is what LogValue implementations need.
+        - pattern: .*
+          pkg: ^log/slog$
+          msg: "privacy: log through internal/obs, not slog directly (design §5.2)"
+        # Tests are never skipped (design §10, AGENTS.md). These apply everywhere, internal/obs included.
+        - pattern: ^testing\.Short$
+          msg: tests are never skipped
+        - pattern: \.Skip(f|Now)?$
+          pkg: ^testing$
+          msg: tests are never skipped
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    sloglint:
+      attr-only: true
+      no-global: all
+      context: scope
+
+    wrapcheck:
+      report-internal-errors: false
+
+  exclusions:
+    # No exemption for files marked "Code generated ... DO NOT EDIT.": any file could claim it. If
+    # generated code arrives, exclude it here by path.
+    generated: disable
+    rules:
+      # The CLI's own output (usage, --version) carries no mail data and may go to the process streams.
+      # Write errors there are unreportable, so errcheck doesn't apply to them.
+      - path: ^cmd/
+        linters: [forbidigo]
+        text: use of `os\.(Stdout|Stderr)`
+      - path: ^cmd/
+        linters: [errcheck]
+        text: fmt\.Fprint
+      # address.Address redacts itself by implementing slog.LogValuer (design §5.2). Only these
+      # names are allowed outside internal/obs; slog.String, slog.Any, loggers and handlers aren't.
+      - linters: [forbidigo]
+        text: use of `slog\.(LogValuer|Value|StringValue)`
+      # Test fakes return ad-hoc errors.
+      - path: _test\.go$
+        linters: [err113]
+      # internal/obs owns logging and the process streams.
+      - path: ^internal/obs/
+        linters: [forbidigo]
+        text: "privacy:"
+      # wrapcheck applies to the AWS and network adapters (design §11).
+      - path-except: ^internal/(awsclient|objstore|queue|lmtp)/
+        linters: [wrapcheck]
+
+formatters:
+  enable:
+    - gci
+    - gofumpt
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/bshaw/ses-lmtp-bridge)
+  exclusions:
+    generated: disable

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Runs the pinned golangci-lint, for example `scripts/golangci-lint run ./...`.
+#
+# The release archive is downloaded once into bin/tools/ (gitignored) and installed only after two checks:
+#  1. `gh release verify-asset`: the release is immutable (its tag and assets can't change after publishing)
+#     and the archive is the one it published;
+#  2. `gh attestation verify`: the archive was built by golangci-lint's release workflow, from the pinned tag,
+#     on a GitHub-hosted runner.
+# So Renovate can bump the version without a checksum to maintain, and CI and `make lint` run the same binary.
+# A binary already in bin/tools/ isn't re-checked: CI always installs fresh, so its run is the authoritative
+# one. Needs `gh`, logged in or with GH_TOKEN set. `--install-only` installs without running the linter.
+set -euo pipefail
+
+# renovate: datasource=github-releases depName=golangci/golangci-lint
+version=v2.16.0
+
+repo=golangci/golangci-lint
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+case "$(uname -s)" in
+  Linux) os=linux ;;
+  Darwin) os=darwin ;;
+  *) echo "golangci-lint: unsupported OS $(uname -s)" >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+  x86_64 | amd64) arch=amd64 ;;
+  aarch64 | arm64) arch=arm64 ;;
+  *) echo "golangci-lint: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+
+bin="$root/bin/tools/golangci-lint-$version-$os-$arch"
+
+if [[ ! -x "$bin" ]]; then
+  (
+    name="golangci-lint-${version#v}-$os-$arch"
+    part=
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp" ${part:+"$part"}' EXIT
+    echo "golangci-lint: installing $version ($os/$arch)" >&2
+    gh release download "$version" --repo "$repo" --pattern "$name.tar.gz" --dir "$tmp"
+    gh release verify-asset "$version" "$tmp/$name.tar.gz" --repo "$repo" >/dev/null
+    gh attestation verify "$tmp/$name.tar.gz" --repo "$repo" \
+      --signer-workflow "$repo/.github/workflows/release.yml" \
+      --source-ref "refs/tags/$version" \
+      --deny-self-hosted-runners >/dev/null
+    tar -xzf "$tmp/$name.tar.gz" -C "$tmp" "$name/golangci-lint"
+    mkdir -p -- "$(dirname -- "$bin")"
+    # Rename within bin/tools so a half-written binary is never left at $bin.
+    part=$(mktemp "$bin.XXXXXX")
+    cat -- "$tmp/$name/golangci-lint" >"$part"
+    chmod 0755 -- "$part"
+    mv -f -- "$part" "$bin"
+  )
+fi
+
+if [[ ${1-} == --install-only ]]; then
+  exit 0
+fi
+exec "$bin" "$@"

@@ -9,6 +9,16 @@
   platformAutomerge: true,
   automergeType: 'pr',
   postUpdateOptions: ['gomodTidy', 'gomodUpdateImportPaths'],
+  customManagers: [
+    {
+      // Tools pinned in scripts by a `# renovate:` comment, e.g. scripts/golangci-lint.
+      customType: 'regex',
+      managerFilePatterns: ['/^scripts/[^/]+$/'],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[a-z_]+=(?<currentValue>\\S+)',
+      ],
+    },
+  ],
   vulnerabilityAlerts: {
     labels: ['security'],
     schedule: ['at any time'],

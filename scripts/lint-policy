@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Lint checks that golangci-lint can't enforce on itself; `make lint` runs this.
+#
+#  1. No //nolint, bare or naming the privacy, dependency or security linters. Go files aren't
+#     code-owned, so an exception there would bypass the owner; it belongs in .golangci.yml, which is.
+#  2. Positive control: every forbidigo rule still fires. scripts/lint-canary uses each banned call on a
+#     line marked "want forbidigo"; golangci-lint must report exactly those lines.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd -- "$root"
+status=0
+
+# A bare //nolint silences every linter, so it counts as naming them all.
+if git grep -n -I -i -E \
+  -e 'nolint($|[^:a-z])' \
+  -e 'nolint:([^ /]*,)?(all|depguard|forbidigo|gas|gosec|nolintlint|sloglint)([^a-z0-9_-]|$)' \
+  -- '*.go' ':!scripts/lint-canary/'; then
+  echo "lint-policy: these linters can't be silenced with //nolint; ask the owner for a .golangci.yml exclusion" >&2
+  status=1
+fi
+
+canary=scripts/lint-canary
+expected=$(git grep -n -I -e '// want forbidigo' -- "$canary/*.go" | cut -d: -f1,2 | sort -u)
+# golangci-lint exits 1 when it reports issues, which is the point here.
+report=$(cd -- "$canary" && "$root/scripts/golangci-lint" run --config "$root/.golangci.yml" \
+  --enable-only forbidigo --max-issues-per-linter 0 --max-same-issues 0 ./... 2>&1) || true
+actual=$(grep -oE "^$canary/[^ :]+\.go:[0-9]+" <<<"$report" | sort -u || true)
+if [[ -z $expected || $expected != "$actual" ]]; then
+  echo "lint-policy: forbidigo canary mismatch (expected vs reported lines):" >&2
+  diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
+  echo "$report" >&2
+  status=1
+fi
+
+exit "$status"

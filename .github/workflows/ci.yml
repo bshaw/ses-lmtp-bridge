@@ -59,7 +59,7 @@ jobs:
       - name: shellcheck
         uses: docker://koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
         with:
-          args: scripts/repo-settings tools/agent-commit/agent-commit
+          args: scripts/repo-settings scripts/golangci-lint scripts/lint-policy tools/agent-commit/agent-commit
 
   go-policy:
     name: go-policy
@@ -103,6 +103,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # Downloads golangci-lint and verifies it (scripts/golangci-lint) without running it. The token
+      # is for the GitHub API only, so it's set on this step and the linter never runs with it in its
+      # environment. Steps can still read runner memory, so jobs that run third-party binaries or PR
+      # code never restore caches.
+      - name: Install golangci-lint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/golangci-lint --install-only
       - name: make lint test build
         run: make lint test build
 

@@ -84,6 +84,9 @@ AGENT.md                  @bshaw
 /internal/progress/       @bshaw
 /internal/mailbox/        @bshaw
 
+# Logging: the only package lint lets write logs or to the process streams (design §5.2).
+/internal/obs/            @bshaw
+
 # Design doc: the whole file is owned, because CODEOWNERS can't gate part of a file. Agents may
 # still edit it in a PR (see AGENTS.md); the owner reviews every change.
 /docs/design.md           @bshaw

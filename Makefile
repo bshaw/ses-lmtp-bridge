@@ -6,16 +6,20 @@ GO      ?= go
 VERSION ?= $(shell git describe --tags --exact-match --match 'v*' 2>/dev/null)
 LDFLAGS := -s -w $(if $(VERSION),-X main.version=$(VERSION))
 
-export GOFLAGS := -mod=readonly
+GOFLAGS += -mod=readonly
+export GOFLAGS
 
 .PHONY: all lint test build
 
 all: lint test build
 
 lint:
-	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	$(GO) mod tidy -diff
 	$(GO) vet ./...
+	$(GO) fix -diff ./...
+	scripts/golangci-lint fmt --diff ./...
+	scripts/golangci-lint run ./...
+	scripts/lint-policy
 
 test:
 	$(GO) test -race -shuffle=on -count=1 ./...
