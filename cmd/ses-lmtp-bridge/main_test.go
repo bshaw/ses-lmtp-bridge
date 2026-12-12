@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"runtime/debug"
+	"strings"
 	"testing"
 )
 
@@ -13,13 +14,14 @@ const usage = "Usage of ses-lmtp-bridge:\n  -version\n    \tprint the version an
 func TestRun(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name       string
-		args       []string
-		wantCode   int
-		wantStdout string // exact, except for "version"
-		wantStderr string // exact
+		name         string
+		args         []string
+		wantCode     int
+		checkVersion bool   // stdout is one version line (checkVersionLine), not wantStdout
+		wantStdout   string // exact
+		wantStderr   string // exact
 	}{
-		{name: "version", args: []string{"--version"}, wantCode: exitOK},
+		{name: "version", args: []string{"--version"}, wantCode: exitOK, checkVersion: true},
 		{name: "help", args: []string{"--help"}, wantCode: exitOK, wantStdout: usage},
 		{name: "short help", args: []string{"-h"}, wantCode: exitOK, wantStdout: usage},
 		{
@@ -42,7 +44,7 @@ func TestRun(t *testing.T) {
 			if code := run(tt.args, &stdout, &stderr); code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
 			}
-			if tt.name == "version" {
+			if tt.checkVersion {
 				checkVersionLine(t, stdout.String())
 			} else if got := stdout.String(); got != tt.wantStdout {
 				t.Errorf("stdout = %q, want %q", got, tt.wantStdout)
@@ -55,12 +57,14 @@ func TestRun(t *testing.T) {
 }
 
 // checkVersionLine checks for one line, "ses-lmtp-bridge <version>", where the version is
-// whatever buildVersion reports (TestPickVersion covers how it is chosen).
+// whatever buildVersion reports (TestPickVersion covers how it is chosen) and is a single word.
 func checkVersionLine(t *testing.T, got string) {
 	t.Helper()
-	want := "ses-lmtp-bridge " + buildVersion() + "\n"
-	if got != want || buildVersion() == "" {
+	if want := "ses-lmtp-bridge " + buildVersion() + "\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
+	}
+	if fields := strings.Fields(got); len(fields) != 2 || strings.Count(got, "\n") != 1 {
+		t.Errorf("stdout = %q, want the program name and a version without spaces, on one line", got)
 	}
 }
 
