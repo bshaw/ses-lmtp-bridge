@@ -13,10 +13,12 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$root"
 status=0
 
-# A bare //nolint silences every linter, so it counts as naming them all.
+# A bare //nolint silences every linter, so it counts as naming them all. golangci-lint trims spaces
+# around the names and ignores their case, so the second pattern allows for both; it stops at the
+# `//` that starts the reason.
 if git grep -n -I -i -E \
   -e 'nolint($|[^:a-z])' \
-  -e 'nolint:([^ /]*,)?(all|depguard|forbidigo|gas|gosec|nolintlint|sloglint)([^a-z0-9_-]|$)' \
+  -e 'nolint:([^/]*[^a-z0-9_/-])?(all|depguard|forbidigo|gas|gosec|nolintlint|sloglint)([^a-z0-9_-]|$)' \
   -- '*.go' ':!scripts/lint-canary/'; then
   echo "lint-policy: these linters can't be silenced with //nolint; ask the owner for a .golangci.yml exclusion" >&2
   status=1
