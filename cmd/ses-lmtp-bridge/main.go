@@ -29,17 +29,21 @@ func main() {
 // run parses args and returns the process exit code.
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("ses-lmtp-bridge", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(stderr) // parse errors
+	fs.Usage = func() {} // usage is printed below, to the right stream
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			// Asked for, so it goes to stdout (`--help | less` works).
+			printUsage(fs, stdout)
 			return exitOK
 		}
+		printUsage(fs, stderr)
 		return exitUsage
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "ses-lmtp-bridge: unexpected argument %q\n", fs.Arg(0))
-		fs.Usage()
+		printUsage(fs, stderr)
 		return exitUsage
 	}
 	if *showVersion {
@@ -48,6 +52,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stderr, "ses-lmtp-bridge: the bridge is not implemented yet")
 	return exitError
+}
+
+func printUsage(fs *flag.FlagSet, w io.Writer) {
+	fmt.Fprintf(w, "Usage of %s:\n", fs.Name())
+	fs.SetOutput(w)
+	fs.PrintDefaults()
 }
 
 // buildVersion returns the stamped version, or else the module version Go recorded, or else "devel".

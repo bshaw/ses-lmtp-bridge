@@ -20,9 +20,16 @@ func TestRun(t *testing.T) {
 		exactErr   bool // wantStderr must match exactly
 	}{
 		{name: "version", args: []string{"--version"}, wantCode: exitOK, wantStdout: "ses-lmtp-bridge "},
-		{name: "help", args: []string{"--help"}, wantCode: exitOK, wantStderr: "-version"},
-		{name: "unknown flag", args: []string{"--nope"}, wantCode: exitUsage, wantStderr: "flag provided but not defined"},
-		{name: "positional argument", args: []string{"serve"}, wantCode: exitUsage, wantStderr: `unexpected argument "serve"`},
+		{name: "help", args: []string{"--help"}, wantCode: exitOK, wantStdout: "Usage of ses-lmtp-bridge:\n  -version"},
+		{name: "short help", args: []string{"-h"}, wantCode: exitOK, wantStdout: "Usage of ses-lmtp-bridge:\n  -version"},
+		{
+			name: "unknown flag", args: []string{"--nope"}, wantCode: exitUsage,
+			wantStderr: "flag provided but not defined: -nope\nUsage of ses-lmtp-bridge:\n  -version",
+		},
+		{
+			name: "positional argument", args: []string{"serve"}, wantCode: exitUsage,
+			wantStderr: "unexpected argument \"serve\"\nUsage of ses-lmtp-bridge:\n  -version",
+		},
 		{
 			name: "no arguments", args: nil, wantCode: exitError,
 			wantStderr: "ses-lmtp-bridge: the bridge is not implemented yet\n", exactErr: true,
