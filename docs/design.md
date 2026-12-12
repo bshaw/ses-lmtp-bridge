@@ -61,8 +61,8 @@ through a limit of 1 MiB, the SQS maximum.
   including Bcc, and excludes other domains. Recipients are never taken from `To:`, `Cc:` or `mail.destination`.
 - `mail.source` is the envelope sender, used for `MAIL FROM`. An empty source or exactly `<>` becomes
   `MAIL FROM:<>`, because SES's rendering of a null sender isn't documented; any other value containing `<` or `>`
-  is `bad_notification`. A missing or JSON `null` `mail.source` is also `bad_notification`: SES always sends the
-  field. A real SES send of a message with an empty sender confirms which form SES uses (§14).
+  is `bad_notification`. A missing or JSON `null` `mail.source` is also `bad_notification`: SES is expected always
+  to send the field. A real SES send of a message with an empty sender confirms which form SES uses (§14).
 - `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+`
   with a length cap at parse time; anything else is `bad_notification`. The RFC 5322 Message-ID
   (`mail.commonHeaders.messageId`) is never logged.
@@ -480,11 +480,11 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
   reports that the process started with a valid config.
 - Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result (`delivered`,
   `temp_failed`, `perm_failed`, `dropped_by_policy`, and `deduped` for indices covered by dedupe, which had no LMTP
-  delivery of their own);
-  DLQ sends by reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS errors and the negotiated
-  group; message size and delivery duration histograms; SQS message age and receive count; verdicts by type and status;
-  last successful poll and delivery timestamps; `config_conflict`, `hold_failed`, unreadable-tag, `object_missing` and
-  LRU eviction counters (by what was lost); build info. Labels never carry addresses.
+  delivery of their own); DLQ sends by reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS
+  errors and the negotiated group; message size and delivery duration histograms; SQS message age and receive
+  count; verdicts by type and status; last successful poll and delivery timestamps; `config_conflict`,
+  `hold_failed`, unreadable-tag, `object_missing` and LRU eviction counters (by what was lost); build info. Labels
+  never carry addresses.
 - `docs/operations.md` will list recommended alerts: DLQ depth, oldest message age, `object_missing`,
   `config_conflict`, TLS policy (AWS and LMTP) and auth errors.
 
@@ -633,10 +633,16 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
 - Whether objects stored by SES always contain the `X-SES-*` and `Authentication-Results` headers, and whether
   SES delivers internationalised domains as U-labels or A-labels (and so whether `x/net/idna` is needed). Both need
   a real SES send.
-- How SES writes an empty envelope sender in `mail.source` (§2.2). The test send must have an empty sender, such
-  as a bounce; an ordinary message doesn't answer it. If SES leaves the field out, sends `null`, or uses any other
-  form containing `<` or `>`, every bounce goes to the DLQ as `bad_notification`: nothing is lost, but those
-  messages can't be delivered until the parser changes and they are redriven.
+- How SES writes an empty envelope sender in `mail.source` (§2.2), including whether it ever leaves the field
+  out. The test send must have an empty sender; an ordinary message doesn't answer it. The simplest repeatable way
+  is to send straight to the SES inbound endpoint for the region with an empty `MAIL FROM` (for example
+  `swaks --from ''`). Do it before go-live rather than waiting for a real bounce: the null sender is used by
+  bounces, DSNs and most auto-replies, and if SES leaves the field out, sends `null`, or uses any other form
+  containing `<` or `>`, every such message goes to the DLQ as `bad_notification`. Its object is kept, so nothing
+  is lost as long as the parser is fixed and the messages are redriven before `bridge_redrive_by` (§3.10); after
+  that, the DLQ message expires and the lifecycle rule deletes the object. A non-empty form without brackets (such
+  as `MAILER-DAEMON`) is worse, because it doesn't reach the DLQ as `bad_notification`: the bridge sends it as the
+  envelope sender, so the message is delivered with the wrong sender or rejected by the LMTP server.
 - Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. If not, backoff after a redrive must
   be computed differently.
 - Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
