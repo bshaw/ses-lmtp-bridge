@@ -633,16 +633,18 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
 - Whether objects stored by SES always contain the `X-SES-*` and `Authentication-Results` headers, and whether
   SES delivers internationalised domains as U-labels or A-labels (and so whether `x/net/idna` is needed). Both need
   a real SES send.
-- How SES writes an empty envelope sender in `mail.source` (§2.2), including whether it ever leaves the field
-  out. The test send must have an empty sender; an ordinary message doesn't answer it. The simplest repeatable way
-  is to send straight to the SES inbound endpoint for the region with an empty `MAIL FROM` (for example
-  `swaks --from ''`). Do it before go-live rather than waiting for a real bounce: the null sender is used by
-  bounces, DSNs and most auto-replies, and if SES leaves the field out, sends `null`, or uses any other form
-  containing `<` or `>`, every such message goes to the DLQ as `bad_notification`. Its object is kept, so nothing
-  is lost as long as the parser is fixed and the messages are redriven before `bridge_redrive_by` (§3.10); after
-  that, the DLQ message expires and the lifecycle rule deletes the object. A non-empty form without brackets (such
-  as `MAILER-DAEMON`) is worse, because it doesn't reach the DLQ as `bad_notification`: the bridge sends it as the
-  envelope sender, so the message is delivered with the wrong sender or rejected by the LMTP server.
+- How SES writes an empty envelope sender in `mail.source` (§2.2), including whether it ever leaves the field out.
+  The test send must have an empty sender; an ordinary message doesn't answer it. The simplest repeatable way is to
+  send straight to the SES inbound endpoint for the region with an empty `MAIL FROM` (for example
+  `swaks --from '<>'`; check that the session transcript shows `MAIL FROM:<>`). Do it before go-live rather than
+  waiting for a real bounce: the null sender is used by bounces, DSNs and most auto-replies, and if SES leaves the
+  field out, sends `null`, or uses any other form containing `<` or `>`, every such message goes to the DLQ as
+  `bad_notification`. Its object is kept, so nothing is lost as long as the parser is fixed and the messages are
+  redriven before the DLQ message expires (DLQ retention after the send, at most 14 days) or `bridge_redrive_by`
+  passes, whichever is first (§3.10). After that the notification is gone and the object stays unreferenced until the
+  lifecycle rule deletes it. A non-empty form without brackets (such as `MAILER-DAEMON`) is worse, because it doesn't
+  reach the DLQ as `bad_notification`: the bridge sends it as the envelope sender, so the message is delivered with
+  the wrong sender or rejected by the LMTP server.
 - Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. If not, backoff after a redrive must
   be computed differently.
 - Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
