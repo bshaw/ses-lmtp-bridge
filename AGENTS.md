@@ -25,14 +25,12 @@ A change that weakens an invariant, or its test, is wrong even if every check is
 
 ## Commands
 
-There is no build yet. Until the `Makefile` lands, the checks are:
-
+- `make lint test build`: gofmt, `go mod tidy -diff`, `go vet`, race-enabled tests and a static, stripped build.
+  This is exactly what CI's `go` job runs; integration and e2e targets join it as they land.
 - `scripts/repo-settings --check`: compare live GitHub settings with `.github/repo-settings.json`. Owner only, with
   an admin token, and only from a clean checkout of `origin/main`. Never run it from a PR branch.
 - shellcheck, using the image CI pins in `.github/workflows/ci.yml` (a different local version can disagree):
   `podman run --rm --security-opt label=disable -v "$PWD:/mnt:ro" <image@digest from ci.yml> scripts/repo-settings tools/agent-commit/agent-commit`
-
-Once it exists, `make lint test integration e2e` runs exactly what CI runs.
 
 ## How to work
 

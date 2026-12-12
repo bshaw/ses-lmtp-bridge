@@ -89,6 +89,23 @@ jobs:
           done < <(git ls-files -- '*go.mod' '*go.work' ':!*testdata/*')
           exit "$status"
 
+  go:
+    name: go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: make lint test build
+        run: make lint test build
+
   pr-title:
     name: pr-title
     if: github.event_name == 'pull_request'
@@ -145,7 +162,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-workflows, lint-shell, go-policy, pr-title, dependency-review]
+    needs: [lint-workflows, lint-shell, go-policy, go, pr-title, dependency-review]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
