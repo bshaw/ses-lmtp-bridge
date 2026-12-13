@@ -257,20 +257,31 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
 
 ### 3.5 LMTP client
 
-Written in the repository on `net/textproto`, so per-recipient semantics stay explicit and dependencies stay
-minimal.
+Written in the repository on the standard library (`bufio`, `crypto/tls`), so per-recipient semantics stay
+explicit and dependencies stay minimal.
 
 - **Transport:** TCP only, always TLS (§5). `LMTP_TLS_MODE=tls` (implicit TLS, the default) or `starttls`. In
   `starttls` mode a server that doesn't advertise STARTTLS is a hard failure. After the `220` to STARTTLS, any
   buffered bytes are an error; the client builds a fresh reader on the TLS connection, sends LHLO again and
-  discards the pre-TLS capabilities. There's no plaintext mode and no Unix socket.
-- Connect, read and write timeouts are configurable, with an overall deadline proportional to message size.
+  discards the pre-TLS capabilities. There's no plaintext mode and no Unix socket. There's no session cache, so
+  every connection runs a full ML-KEM exchange. A received `handshake_failure`, `protocol_version` or
+  `insufficient_security` alert, or a negotiated version or group outside the policy, is `tls_policy`; a
+  certificate that fails verification is `tls_verify`. The client closes the TCP connection without
+  `close_notify`, which LMTP doesn't need and which could block on a server that has stopped reading.
+- Connect, command, DATA and post-`.` timeouts are configurable; the DATA deadline is a base plus the declared size
+  over a minimum rate.
 - **Conversation:**
-  1. Expect `220`; send `LHLO`; parse multiline capabilities.
+  1. Expect `220`; send `LHLO`; parse multiline capabilities. Any other greeting or LHLO reply is temporary
+     (§9 case 30).
   2. `MAIL FROM:<sender>`, adding `BODY=8BITMIME` when advertised, `SMTPUTF8` when needed, and `SIZE=<bytes>`
-     whenever SIZE is advertised.
-  3. One `RCPT TO` per pending recipient, recording each reply. If none is accepted, skip DATA and `RSET`.
-  4. `DATA`, expect `354`, stream the object with CRLF normalisation and dot-stuffing, then `.`.
+     whenever SIZE is advertised. A reply other than `2xx` applies to every recipient.
+  3. One `RCPT TO` per pending recipient, recording each reply. If none is accepted, skip DATA and `RSET`. A `421`
+     applies to every recipient still pending, accepted ones included. A reply of the wrong class (such as `354`)
+     ends the transaction as temporary for all of them: the server may have counted that recipient, and the
+     replies after the `.` could no longer be matched.
+  4. `DATA`, expect `354` (any other reply applies to every accepted recipient), stream the object with CRLF
+     normalisation and dot-stuffing, then `.`. The last buffered part of the payload and the `.` go out in one
+     write, with a deadline no later than the context's (§3.6 step 1).
   5. Read **exactly one reply per accepted RCPT, in order**. An EOF before all replies leaves the rest unknown,
      which is temporary.
   6. `QUIT`. One connection per message.
@@ -288,20 +299,33 @@ minimal.
 - **Trace header:** `X-SES-Bridge-Id: <sesMessageId>` (value checked against `[a-z0-9]+`), **off by default**
   (`TRACE_HEADER`), because SES's own `Received:` header already carries the SES message ID. Added headers never
   contain addresses.
-- **Internationalised addresses:** a UTF-8 local part needs `SMTPUTF8`; if the server doesn't advertise it, that
-  recipient fails permanently.
+- **Internationalised addresses:** any non-ASCII byte in an address (local part or domain) needs `SMTPUTF8`; if
+  the server doesn't advertise it, that recipient fails permanently (`smtputf8_unsupported`), and a non-ASCII
+  sender fails every recipient that way.
+- **Body reads:** the client checks the context between reads of the S3 stream, including the reads that measure
+  an over-declared size, but can't interrupt a read, so the caller bounds them (the `GetObject` context).
+- **Post-`.` timeout:** the client's own reply timeout is part of `POST_DOT_TIMEOUT` (§3.6 step 2), which must
+  also leave time to record the results. The shutdown bound reaches the client as a context deadline, so the
+  write carrying the `.` can't outlast it.
+- **Error text:** results and errors carry codes and fixed messages only. Certificate failures don't quote the
+  certificate's names, and a body-read failure doesn't repeat the reader's error text.
 - **Reply classification**, by enhanced status code when `ENHANCEDSTATUSCODES` is advertised:
 
   | Reply | Outcome |
   |---|---|
-  | Connection error, timeout, EOF, `421`, any other `4xx` | temporary |
-  | `x.2.2` (quota; Dovecot uses `552 5.2.2` by default, `452 4.2.2` with `quota_full_tempfail`) | quota policy, temporary by default |
-  | `x.2.3` (size) | permanent, `too_large` |
-  | `x.1.1` (unknown user) | permanent, `rcpt_rejected` |
-  | any other `5xx` | permanent |
+  | Connection error, timeout, EOF, `421`, any other `4xx` (whatever its enhanced code; `x.2.2` is labelled `quota`) | temporary |
+  | `5.2.2` (quota; Dovecot uses `552 5.2.2` by default, `452 4.2.2` with `quota_full_tempfail`) | quota policy, temporary by default; `quota` |
+  | `5.2.3` (size) | permanent, `too_large` |
+  | `5.1.1` (unknown user) | permanent, `rcpt_rejected` |
+  | any other `5xx` | permanent, `lmtp_rejected` |
+  | a malformed reply, or one of the wrong class (for example `354` to `RCPT`) | temporary |
 
-  Without enhanced codes, a documented basic-code table applies. Reply **text** is discarded by the parser: Dovecot
-  echoes addresses in it. Reply lines are capped in length and count.
+  A `4xx` is never permanent (invariant 4): the quota policy applies only to a `5xx`. An enhanced code counts only
+  when ENHANCEDSTATUSCODES was advertised and its class matches the basic code. Without one, the basic-code table
+  applies: `552` to `MAIL` is `too_large` (RFC 1870), any other `552` follows the quota policy (RFC 5321's
+  "exceeded storage allocation"), `550`, `551` and `553` to `RCPT` are `rcpt_rejected`, and any other `5xx` is
+  `lmtp_rejected`. Reply **text** is discarded by the parser: Dovecot echoes addresses in it. Reply lines are capped
+  in length (1,024 octets) and count (64 lines).
 
 ### 3.6 Outcome and ordering
 
@@ -354,8 +378,11 @@ the verdict's, and under `drop` they're dropped too. Verdict counts are metrics 
 
 **Reason codes:** `bad_notification`, `unsupported_notification`, `bad_object`, `object_missing`,
 `encrypted_object_unsupported`, `too_large`, `too_many_recipients`, `tag_capacity`, `config_conflict`,
-`unknown_recipient`, `bad_recipient`, `rcpt_rejected`, `virus`, `spam`, plus `tls_policy` as an error class (not a
-DLQ reason).
+`unknown_recipient`, `bad_recipient`, `rcpt_rejected`, `lmtp_rejected` (any other permanent LMTP reply),
+`smtputf8_unsupported`, `quota` (only when the quota policy is permanent), `virus`, `spam`. `tls_policy` and
+`tls_verify` are error classes, not DLQ reasons, as are the LMTP client's temporary reasons (`connection`,
+`session`, `protocol`, `temp_reply`, `size_overflow`, `body_read`, `aborted`), which appear only in metrics and
+logs.
 
 ### 3.10 Retention
 
@@ -583,7 +610,7 @@ case without one. Numbers are stable: new cases are appended.
 | 8 | Mixed known and unknown recipients | Per `unknown_recipient_policy` |
 | 9 | Recipient with `+detail` | Lookup strips it; `RCPT TO` keeps it (configurable) |
 | 10 | Mixed-case recipient or domain | Case-insensitive match |
-| 11 | UTF-8 local part, server without SMTPUTF8 | Permanent → DLQ |
+| 11 | Non-ASCII address (local part or domain), server without SMTPUTF8 | That recipient permanent (a non-ASCII sender: every recipient) → DLQ `smtputf8_unsupported` |
 | 12 | Null sender (bounce or DSN): empty or exactly `<>` (missing or `null` is `bad_notification`) | `MAIL FROM:<>` |
 | 13 | 40 MB message | Streams; heartbeat extends visibility; delivered |
 | 14 | Larger than the server's advertised SIZE | DLQ `too_large` |
