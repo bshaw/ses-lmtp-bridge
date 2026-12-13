@@ -48,7 +48,7 @@ func tlsConfig(cfg *Config, groups []tls.CurveID) *tls.Config {
 }
 
 // checkState fails closed unless the handshake ended in TLS 1.3 with an allowed group. crypto/tls already
-// refuses anything it didn't offer; this guards against a future library or GODEBUG change.
+// refuses anything it didn't offer; this guards against a future library or runtime-setting change.
 func checkState(cs tls.ConnectionState, groups []tls.CurveID) error {
 	if cs.Version != tls.VersionTLS13 || !slices.Contains(groups, cs.CurveID) {
 		return errNegotiated

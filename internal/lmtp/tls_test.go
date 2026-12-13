@@ -203,7 +203,7 @@ func TestStartTLSFailures(t *testing.T) {
 
 // TestNegotiatedGroupChecked checks that the client checks the negotiated group itself (fail closed), rather
 // than relying on crypto/tls to refuse what it didn't offer: the policy list here differs from the offered
-// one, as it would if a library or GODEBUG change widened the offer.
+// one, as it would if a library or runtime-setting change widened the offer.
 func TestNegotiatedGroupChecked(t *testing.T) {
 	t.Parallel()
 	srv := lmtpfake.New(t, lmtpfake.Script{})
