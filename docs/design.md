@@ -208,13 +208,20 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
 - **Tag** `seslmtp-v1` = `<h8>.<base32 bitmap>`.
   - The bitmap indexes the raw `receipt.recipients` array in notification order, with no normalisation, so a
     config change or a library upgrade can never move an index. A tag value is at most 256 characters; after the
-    9-character `<h8>.` prefix, 247 unpadded base32 characters hold 154 bytes, so 1,232 indices.
+    9-character `<h8>.` prefix, 247 unpadded base32 characters hold 154 bytes, so 1,232 indices. The bitmap is
+    RFC 4648 base32 (upper case, no padding) over ceil(n/8) bytes for n recipients; index i is bit 7 − (i mod 8)
+    of byte ⌊i/8⌋, so each character covers five indices in order. Only the canonical form is readable: a
+    value that doesn't re-encode to itself is unreadable. A value with this h8 whose bitmap has the wrong length
+    or sets a bit at or beyond n was written for another recipient count, which only a digest collision can
+    cause, so it's a `config_conflict`, as is a value whose h8 differs even when its bitmap is malformed.
   - `<h8>` is the first 8 hex characters of SHA-256 over the raw recipient strings joined by NUL, including
     recipients that failed the recipient checks. It's not a
     secret; it detects a broken hard requirement. If the existing tag's h8 differs from this notification's, the
     message goes to the DLQ as `config_conflict`, the object is kept, and nothing is delivered.
-  - `PutObjectTagging` replaces the whole set, so writes are read-merge-write and preserve foreign tags. A tag-read
-    error is temporary, never "no tag". `NoSuchKey` from `GetObject`, `GetObjectTagging`, `PutObjectTagging` or
+  - `PutObjectTagging` replaces the whole set, so writes are read-merge-write and preserve foreign tags. The
+    written bitmap is the union of the indices delivered and those the freshly read tag marks, so a write never
+    clears a bit; if the fresh read shows another h8, nothing is written and the result is `config_conflict`. A
+    tag-read error is temporary, never "no tag". `NoSuchKey` from `GetObject`, `GetObjectTagging`, `PutObjectTagging` or
     `HeadObject` always follows the `NoSuchKey` rule below, never the generic temporary path.
 - **Only "delivered" is persisted.** Indices covered by dedupe of a delivered address count as delivered (§3.3).
   Every other state is recomputed on each attempt from the current config and the LMTP replies:
@@ -223,8 +230,13 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
     doesn't already mark delivered (§2.2, §3.2);
   - `temp_failed`: a 4xx, an EOF before the reply, or a connection error.
 - A recipient whose tag says delivered is never delivered again, even when LMTP is reachable.
-- **Unreadable tags:** a tag the bridge can't decode, or a `seslmtp-v<N>` key with an unknown version, blocks
-  deletion and counts as all pending (duplicate rather than loss), with a metric and a loud log.
+- **Unreadable tags:** a `seslmtp-v1` the bridge can't decode, a key starting `seslmtp-v` other than `seslmtp-v1`
+  (an unknown version), a `seslmtp-state` other than `delivered`, or any `seslmtp-v*`, `seslmtp-state` or
+  `seslmtp-hold` key twice blocks deletion, with a metric and a loud log. Every index a readable `seslmtp-v1` with
+  this h8 doesn't mark delivered counts as pending (duplicate rather than loss); the indices it does mark stay
+  delivered (invariant 3), even next to an unknown version. The next tag write replaces an undecodable `seslmtp-v1`
+  with the indices delivered since, and keeps unknown versions as they are. `seslmtp-hold` counts whatever its
+  value.
 - **Per-object memory:** an in-memory LRU keyed by (bucket, key), valid for the process lifetime, holds
   `{h8, completed, dlqSent, exactSize}`. It holds at most 10,000 entries by default (configurable, but at least 100
   and at least `CONCURRENCY` × `MAX_MESSAGES`, or start-up fails); the floor only protects entries for messages
@@ -239,8 +251,8 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
     failing, redeliveries of that same SQS message don't flood the DLQ. A redriven message has a new `MessageId`,
     so its remainder is always sent again.
   - `exactSize` is the measured size from §3.5. It never implies completion.
-- **`config_conflict` holds the object:** before its DLQ send, the bridge writes `seslmtp-hold=1`, which blocks
-  deletion by any notification while still honouring the bitmap. If the hold can't be written, the DLQ send still
+- **`config_conflict` holds the object:** before its DLQ send, the bridge writes `seslmtp-hold=1` (removing a
+  `seslmtp-state=delivered`, §3.7), which blocks deletion by any notification while still honouring the bitmap. If the hold can't be written, the DLQ send still
   happens, with a `hold_failed` metric, and the message isn't retried for the hold. Under the `delete` policy the usual
   conflict is only detected after the first notification has already deleted the object; the result is a loud
   `config_conflict`, not silent loss, but the object is gone. The one-action-per-prefix rule is the real protection.
@@ -354,7 +366,10 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
   or from `HeadObject` when nothing needed fetching). `NoSuchKey` counts as success; `412` is temporary. An object
   with any `perm_failed` index, an unreadable tag or `seslmtp-hold` is never deleted; the bucket lifecycle rule is
   the backstop. There is no state tag under `delete`; the LRU is the only marker afterwards.
-- **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule.
+- **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule. Like
+  deletion, the state tag is never added to an object that is held or has an unreadable tag, and a
+  `seslmtp-state` the bridge can't read is kept as it is, so a lifecycle rule filtered on the state tag never
+  expires such an object early. Only the write that completes the message adds it.
 
 ### 3.8 Verdicts
 
@@ -748,6 +763,12 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
 - Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
   a personal-account repository, so the release flow needs another tag identity.
 - Whether release-please's commits are verified as the agent App.
+- Whether h8 should be longer than 32 bits. It detects a broken one-action-per-prefix requirement (§3.4), but a
+  sender who can choose `RCPT TO` variants, and knows two rules overlap on one prefix, picks both recipient lists
+  and so needs only a birthday collision (about 2¹⁶ hashes). The second notification would then skip indices the first
+  delivered, or under `delete` find the object gone and count it as done: silent loss instead of
+  `config_conflict`. 16 hex characters would cut the tag to 1,192 indices and still fall to about 2³² hashes;
+  resisting it needs a much longer digest or a keyed MAC. It needs the hard requirement broken first.
 - Whether dedupe also applies against an address delivered in an earlier attempt (for example after a recipient
   is added to the map and its remainder is redriven), §3.3.
 - Which characters SES's inbound SMTP endpoint accepts in `RCPT TO`: whether it supports SMTPUTF8 or passes 8-bit
