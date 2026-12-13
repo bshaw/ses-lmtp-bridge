@@ -37,6 +37,7 @@ var (
 	ErrTooLong       = errors.New("address: too long")
 	ErrInvalidUTF8   = errors.New("address: invalid UTF-8")
 	ErrForbidden     = errors.New("address: forbidden character")
+	ErrCodePoint     = errors.New("address: private-use, unassigned or noncharacter code point")
 	ErrNoAt          = errors.New("address: no @ separating local part and domain")
 	ErrLocalPart     = errors.New("address: invalid local part")
 	ErrDomain        = errors.New("address: invalid domain")
@@ -71,11 +72,15 @@ func Null() Address { return Address{func() *value { return null }} }
 //
 // Besides the grammar, it rejects every C0 and C1 control character, DEL, '<', '>', Unicode space, format
 // (bidi, zero-width) and line or paragraph separator characters, address literals, and anything over the
-// RFC 5321 length limits. The value is kept exactly as given: no case folding, no IDNA conversion, no
-// trimming.
+// RFC 5321 length limits. It also rejects private-use, unassigned (in the toolchain's Unicode tables) and
+// noncharacter code points with ErrCodePoint: they can't inject commands, but they can make one address look
+// like another. The value is kept exactly as given: no case folding, no IDNA conversion, no trimming.
 func Parse(s string) (Address, error) {
 	if err := checkCommon(s); err != nil {
 		return Address{}, err
+	}
+	if strings.ContainsFunc(s, unlisted) {
+		return Address{}, ErrCodePoint
 	}
 	at := strings.LastIndexByte(s, '@')
 	if at < 0 {
@@ -97,7 +102,8 @@ func Parse(s string) (Address, error) {
 // Senders get only the injection and length checks of design §5.3, not the recipient grammar: real senders
 // include address literals and non-RFC dot-strings, and rejecting one would send deliverable mail to the
 // DLQ. The forbidden characters are the same as for [Parse]; an ASCII space is allowed only inside a quoted
-// local part, and the value needs a non-empty local part and domain around its last '@'.
+// local part, and the value needs a non-empty local part and domain around its last '@'. Private-use,
+// unassigned and noncharacter code points are allowed: a sender never selects a mailbox.
 func ParseReversePath(s string) (Address, error) {
 	if s == "" || s == "<>" {
 		return Null(), nil
@@ -178,7 +184,7 @@ func (Address) MarshalText() ([]byte, error) { return []byte(Redacted), nil }
 
 // Digest returns the first 8 hex characters of SHA-256 over the raw recipient strings joined by NUL (design
 // §3.4, h8). It takes strings, not Addresses, because the tag covers every recipient in the notification,
-// including those that failed the grammar. The order matters and nothing is normalised. The strings are joined
+// including those that failed the recipient checks. The order matters and nothing is normalised. The strings are joined
 // by NUL, so they must have passed CheckForged; Digest panics on an empty entry or one containing NUL, either of
 // which would let two different lists share a digest.
 func Digest(raw []string) string {
@@ -199,7 +205,7 @@ func Digest(raw []string) string {
 // in an address: it's empty, it isn't valid UTF-8, or it contains a character of design §5.3 (a control, DEL,
 // '<', '>', a Unicode space other than ASCII space, a format or a line or paragraph separator character). Length
 // isn't considered, so an overlong string with such a character is still reported. A notification with such a
-// recipient is forged or corrupt. Anything else, including a string that fails the grammar, returns nil.
+// recipient is forged or corrupt. Anything else, including a string that fails the other Parse checks, returns nil.
 func CheckForged(s string) error {
 	switch {
 	case s == "":
@@ -241,6 +247,14 @@ func forbidden(r rune) bool {
 	default:
 		return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zs, unicode.Zl, unicode.Zp)
 	}
+}
+
+// unlisted reports whether r is a non-ASCII code point outside the letter, mark, number, punctuation and
+// symbol categories. After [forbidden] has removed controls, format characters and separators, that leaves
+// private-use (Co) and unassigned (Cn) code points, noncharacters (U+FDD0..U+FDEF, U+nFFFE, U+nFFFF)
+// included. Surrogates (Cs) never get here: they aren't valid UTF-8.
+func unlisted(r rune) bool {
+	return r >= utf8.RuneSelf && !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S)
 }
 
 func checkLocal(local string) (quoted bool, err error) {

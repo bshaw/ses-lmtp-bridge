@@ -30,6 +30,9 @@ func FuzzParse(f *testing.F) {
 	f.Add(`{"notificationType":"Received","mail":{"source":"<>","messageId":"a"},"receipt":{"recipients":` +
 		`["a@example.com"],"action":{"type":"S3","topicArn":"t","bucketName":"abc","objectKey":"a",` +
 		`"objectKeyPrefix":"mail/"}}}`)
+	f.Add(`{"notificationType":"Received","mail":{"source":"<>","messageId":"a"},"receipt":{"recipients":` +
+		`["a@example.com","b\ue000@example.com"],"action":{"type":"S3","topicArn":"t","bucketName":"abc",` +
+		`"objectKey":"a"}}}`)
 	prefix := "mail/"
 	strict := Filter{Bucket: "example-inbound-mail", TopicARN: fixtureTopic, KeyPrefix: prefix}
 	f.Fuzz(func(t *testing.T, body string) {
@@ -150,8 +153,8 @@ func checkAddresses(t *testing.T, n Notification) {
 		if r.err == nil && (!r.addr.IsValid() || r.addr.IsNull()) {
 			t.Fatal("accepted invalid recipient")
 		}
-		// A failed recipient carries only a grammar error, never a forged-notification one, and no Address.
-		if r.err != nil && (r.addr.IsValid() || !slices.Contains(grammarErrors, r.err)) {
+		// A failed recipient carries only a recipient-check error, never a forged-notification one, and no Address.
+		if r.err != nil && (r.addr.IsValid() || !slices.Contains(recipientErrors, r.err)) {
 			t.Fatalf("recipient error %v", r.err)
 		}
 	}
@@ -160,4 +163,6 @@ func checkAddresses(t *testing.T, n Notification) {
 	}
 }
 
-var grammarErrors = []error{address.ErrNoAt, address.ErrLocalPart, address.ErrDomain, address.ErrTooLong}
+var recipientErrors = []error{
+	address.ErrNoAt, address.ErrLocalPart, address.ErrDomain, address.ErrTooLong, address.ErrCodePoint,
+}

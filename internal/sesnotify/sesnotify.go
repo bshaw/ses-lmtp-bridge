@@ -60,7 +60,7 @@ type Notification struct {
 	// Sender is mail.source as a reverse-path; it may be the null reverse-path.
 	Sender address.Address
 	// Recipients is receipt.recipients, in order, never empty and at most MaxRecipients long. An entry may have
-	// failed the address grammar (Recipient.Address).
+	// failed the recipient checks of address.Parse (Recipient.Address).
 	Recipients []Recipient
 	// Bucket and Key locate the S3 object.
 	Bucket string
@@ -83,15 +83,16 @@ func (n Notification) Digest() string {
 	return n.digest()
 }
 
-// Recipient is one entry of receipt.recipients. Its fields are unexported so the grammar error can't be
+// Recipient is one entry of receipt.recipients. Its fields are unexported so the recipient error can't be
 // skipped: the Address of a failed recipient is the zero Address, which panics in use.
 type Recipient struct {
 	addr address.Address
 	err  error
 }
 
-// Address returns the recipient, or the zero Address and an error when the recipient fails the RFC 5321
-// grammar but holds nothing a forged notification would (address.CheckForged). Such an index is a permanent
+// Address returns the recipient, or the zero Address and an error when the recipient fails address.Parse (the
+// RFC 5321 grammar, the length limits or the code-point rule) but holds nothing a forged notification would
+// (address.CheckForged). Every such error, whichever it is, means the same: the index is a permanent
 // failure of its own, DLQ reason bad_recipient, and must never be looked up, deduped or sent (design §3.2). The
 // error is one of the input-free address errors.
 // It panics on a zero Recipient, which came from no notification.
@@ -403,8 +404,8 @@ func validKey(key string) bool {
 	return true
 }
 
-// recipients parses receipt.recipients. A forged-looking entry rejects the whole notification; a grammar failure
-// fails only its own index (design §2.2).
+// recipients parses receipt.recipients. A forged-looking entry rejects the whole notification; any other Parse
+// failure fails only its own index (design §2.2).
 func recipients(raw []string) ([]Recipient, *Error) {
 	if len(raw) == 0 {
 		return nil, bad("receipt.recipients is empty")

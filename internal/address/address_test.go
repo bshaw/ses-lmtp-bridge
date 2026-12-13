@@ -54,6 +54,17 @@ func TestParseValid(t *testing.T) {
 		// The 63-octet limit is on the A-label, which isn't computed yet (design §14).
 		{name: "long utf8 label", in: "a@" + strings.Repeat("\u4e2d", 22) + ".example", utf8: true},
 		{name: "address at limit", in: atLimit},
+		// Assigned neighbours of the rejected private-use and noncharacter ranges.
+		{name: "before private use", in: "a\ud7fb@example.com", utf8: true},
+		{name: "after private use", in: "a\uf900@example.com", utf8: true},
+		{name: "before noncharacters", in: "a\ufdcf@example.com", utf8: true},
+		{name: "after noncharacters", in: "a\ufdf0@example.com", utf8: true},
+		{name: "replacement character", in: "a\ufffd@example.com", utf8: true},
+		{name: "supplementary letter", in: "a\U00020000@example.com", utf8: true},
+		// One accepted non-ASCII code point from each allowed category: L, M, N, P and S.
+		{name: "combining mark", in: "jose\u0301@example.com", utf8: true},
+		{name: "non-ASCII digit", in: "a\u0661@example.com", utf8: true},
+		{name: "non-ASCII symbol", in: "a\u20ac@example.com", utf8: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -106,6 +117,22 @@ func TestParseInvalid(t *testing.T) {
 		{name: "greater than", in: "a@example.com>", want: ErrForbidden},
 		{name: "null path", in: "<>", want: ErrForbidden},
 		{name: "quoted angle", in: `"<a>"@example.com`, want: ErrForbidden},
+		{name: "private use", in: "a\ue000@example.com", want: ErrCodePoint},
+		{name: "last BMP private use", in: "a\uf8ff@example.com", want: ErrCodePoint},
+		{name: "plane 15 private use", in: "a\U000f0000@example.com", want: ErrCodePoint},
+		{name: "plane 16 private use", in: "a\U0010fffd@example.com", want: ErrCodePoint},
+		{name: "quoted private use", in: "\"a\ue000b\"@example.com", want: ErrCodePoint},
+		{name: "private use domain", in: "a@b\ue000.example", want: ErrCodePoint},
+		{name: "unassigned", in: "a\u0378@example.com", want: ErrCodePoint},
+		{name: "unassigned plane 3", in: "a@b\U0003fffd.example", want: ErrCodePoint},
+		{name: "first noncharacter", in: "a\ufdd0@example.com", want: ErrCodePoint},
+		{name: "last arabic noncharacter", in: "a\ufdef@example.com", want: ErrCodePoint},
+		{name: "U+FFFE", in: "a\ufffe@example.com", want: ErrCodePoint},
+		{name: "U+FFFF", in: "a\uffff@example.com", want: ErrCodePoint},
+		{name: "plane 2 noncharacter", in: "a\U0002fffe@example.com", want: ErrCodePoint},
+		{name: "last code point", in: "a\U0010ffff@example.com", want: ErrCodePoint},
+		{name: "forbidden before code point", in: "a\ue000\u200b@example.com", want: ErrForbidden},
+		{name: "code point before grammar", in: "a..\ue000@example.com", want: ErrCodePoint},
 		{name: "no at", in: "alice", want: ErrNoAt},
 		{name: "unquoted space", in: "alice smith@example.com", want: ErrLocalPart},
 		{name: "leading space", in: " alice@example.com", want: ErrLocalPart},
@@ -204,6 +231,10 @@ func TestParseReversePath(t *testing.T) {
 		{name: "utf8", in: "jos\u00e9@b\u00fccher.example"},
 		{name: "at limit", in: atLimit},
 		{name: "too long", in: atLimit + "e", want: ErrTooLong},
+		// Recipients reject these (ErrCodePoint); a sender never selects a mailbox.
+		{name: "private use", in: "a\ue000@example.com"},
+		{name: "noncharacter", in: "a\uffff@example.com"},
+		{name: "unassigned", in: "a@b\u0378.example"},
 		{name: "bracketed", in: "<alice@example.com>", want: ErrForbidden},
 		{name: "single angle", in: "<", want: ErrForbidden},
 		{name: "CRLF", in: "a@example.com\r\nRSET", want: ErrForbidden},

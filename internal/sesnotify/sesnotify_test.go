@@ -199,6 +199,8 @@ func TestParseSender(t *testing.T) {
 		{name: "brackets", source: "<>", null: true},
 		{name: "address literal", source: "bounce@[192.0.2.1]", wire: "bounce@[192.0.2.1]"},
 		{name: "srs", source: "SRS0=abcd=XY=example.net=user@example.com", wire: "SRS0=abcd=XY=example.net=user@example.com"},
+		// Recipients reject these code points; senders keep them (design §5.3).
+		{name: "private use", source: "a\ue000@example.net", wire: "a\ue000@example.net"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -768,7 +770,7 @@ func TestParseInvalidUTF8Prefix(t *testing.T) {
 	checkReason(t, err, ReasonBadNotification)
 }
 
-// Edge case 49 (design §9): a recipient that only fails the grammar fails alone; the rest are delivered.
+// Edge case 49 (design §9): a recipient that only fails the recipient checks fails alone; the rest are delivered.
 func TestParseGrammarFailure(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("a", 65) + "@example.com"
@@ -783,6 +785,9 @@ func TestParseGrammarFailure(t *testing.T) {
 		{"postmaster", address.ErrNoAt},
 		{"user@[192.0.2.1]", address.ErrDomain},
 		{"user@-example.com", address.ErrDomain},
+		{"a\ue000@example.com", address.ErrCodePoint},
+		{"a\uffff@example.com", address.ErrCodePoint},
+		{"a\u0378@example.com", address.ErrCodePoint},
 		{strings.Repeat("a", 60) + "@" + strings.Repeat("b.", 100) + "com", address.ErrTooLong},
 	}
 	for _, tt := range tests {
@@ -806,7 +811,7 @@ func TestParseGrammarFailure(t *testing.T) {
 	}
 }
 
-// Every recipient failing the grammar still parses: the bridge sends all of them to the DLQ as bad_recipient.
+// Every recipient failing the recipient checks still parses: the bridge sends all of them to the DLQ as bad_recipient.
 func TestParseAllGrammarFailures(t *testing.T) {
 	t.Parallel()
 	m, err := Parse(mutate(t, map[string]any{"receipt.recipients": []any{"a..b@example.com", "postmaster"}}), Filter{})
@@ -820,7 +825,7 @@ func TestParseAllGrammarFailures(t *testing.T) {
 	}
 }
 
-// h8 covers the raw strings in order, grammar failures included (design §3.4), and never prints.
+// h8 covers the raw strings in order, recipient-check failures included (design §3.4), and never prints.
 func TestNotificationDigest(t *testing.T) {
 	t.Parallel()
 	raw := []string{"alice@example.com", "a..b@example.com", "Bob@Example.COM"}
@@ -843,7 +848,7 @@ func TestNotificationDigest(t *testing.T) {
 	}
 }
 
-// A grammar failure fails only its own index wherever it sits, and several can sit among valid recipients.
+// A recipient-check failure fails only its own index wherever it sits, and several can sit among valid recipients.
 func TestParseGrammarFailurePositions(t *testing.T) {
 	t.Parallel()
 	const bad = "a..b@example.com"
@@ -873,7 +878,7 @@ func TestParseGrammarFailurePositions(t *testing.T) {
 	}
 }
 
-// A grammar failure's error never carries the recipient.
+// A recipient-check failure's error never carries the recipient.
 func TestRecipientErrText(t *testing.T) {
 	t.Parallel()
 	const canary = "canary7q3z"
@@ -985,7 +990,7 @@ func checkUnprintable(t *testing.T, v any, h8 string) {
 // exactly reports whether err is want itself, not a wrapper that could add input.
 func exactly(err, want error) bool { return errors.Is(err, want) && errors.Unwrap(err) == nil }
 
-// The accessor returns the address with no error, or the zero Address with the grammar error.
+// The accessor returns the address with no error, or the zero Address with the recipient-check error.
 func TestRecipientAddress(t *testing.T) {
 	t.Parallel()
 	m, err := Parse(mutate(t, map[string]any{"receipt.recipients": []any{"alice@example.com", "a..b@example.com"}}), Filter{})

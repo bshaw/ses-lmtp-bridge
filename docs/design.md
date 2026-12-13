@@ -86,8 +86,9 @@ through a limit of 1 MiB, the SQS maximum.
   space, format or line and paragraph separator characters; confirmed by a real send, §14) means the notification
   is forged or corrupt: the whole message is
   `bad_notification`, wherever that recipient sits and whatever its length. A recipient that only fails the
-  RFC 5321 grammar or its length limits (`a..b@`, a local part over 64 octets, an address literal, a bare
-  `postmaster`, an unquoted space) is a permanent failure of its own index, DLQ reason `bad_recipient`; the others
+  recipient checks, meaning the RFC 5321 grammar, its length limits (`a..b@`, a local part over 64 octets, an
+  address literal, a bare `postmaster`, an unquoted space) or the code-point rule (a private-use, unassigned or
+  noncharacter code point, §5.3), is a permanent failure of its own index, DLQ reason `bad_recipient`; the others
   are delivered as usual (§3.2). One bad address in a message, a typo or a deliberate one, never holds up mail to
   valid recipients, and a redrive can't fix it, so it would otherwise block them for good.
 - `mail.source` is the envelope sender, used for `MAIL FROM`. An empty source or exactly `<>` becomes
@@ -141,12 +142,14 @@ through a limit of 1 MiB, the SQS maximum.
 
 1. Parse the body (§2). Unparseable → DLQ `bad_notification`; wrong type or action → `unsupported_notification`;
    empty `receipt.recipients` → `bad_notification`; more than 1,232 recipients → `too_many_recipients`; a
-   forged-looking recipient → `bad_notification`. A recipient that only fails the grammar is marked
-   `bad_recipient` (§2.2) and goes no further: it's never looked up, deduped or sent, and it's a `perm_failed`
-   index in §3.6 whatever the unknown-recipient policy. A verdict `dlq` or `drop` (step 2, §3.8) still applies
-   to the whole message, `bad_recipient` indices included. If every recipient fails the grammar and no verdict
-   `dlq` or `drop` applies, nothing is delivered and the whole message goes to the DLQ as a remainder with reason
-   `bad_recipient`.
+   forged-looking recipient → `bad_notification`. A recipient that only fails the recipient checks (§2.2) is
+   marked `bad_recipient` and goes no further: it's never looked up, deduped or sent, and it's a `perm_failed`
+   index in §3.6 whatever the unknown-recipient policy. An index the tag already marks delivered stays delivered
+   whatever this parse says (invariant 3): "unassigned" follows the build's Unicode tables (§5.3), so a rollback
+   to an older build can reject a recipient a newer one delivered to. A verdict `dlq` or `drop` (step 2, §3.8)
+   still applies to the whole message, `bad_recipient` indices included. If every recipient the tag doesn't
+   already mark delivered fails the recipient checks, and no verdict `dlq` or `drop` applies, nothing is sent and
+   the message goes to the DLQ as a remainder with reason `bad_recipient`.
 2. Apply the verdict policy (§3.8).
 3. Resolve each remaining recipient through the mailbox map (§3.3) and the unknown-recipient policy.
 4. Read the progress tag (§3.4) and skip recipients already delivered.
@@ -207,7 +210,7 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
     config change or a library upgrade can never move an index. A tag value is at most 256 characters; after the
     9-character `<h8>.` prefix, 247 unpadded base32 characters hold 154 bytes, so 1,232 indices.
   - `<h8>` is the first 8 hex characters of SHA-256 over the raw recipient strings joined by NUL, including
-    recipients that failed the grammar. It's not a
+    recipients that failed the recipient checks. It's not a
     secret; it detects a broken hard requirement. If the existing tag's h8 differs from this notification's, the
     message goes to the DLQ as `config_conflict`, the object is kept, and nothing is delivered.
   - `PutObjectTagging` replaces the whole set, so writes are read-merge-write and preserve foreign tags. A tag-read
@@ -216,7 +219,8 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
 - **Only "delivered" is persisted.** Indices covered by dedupe of a delivered address count as delivered (§3.3).
   Every other state is recomputed on each attempt from the current config and the LMTP replies:
   - `dropped_by_policy`: unknown recipients under `drop`, and verdict `drop`;
-  - `perm_failed`: a 5xx reply, an unknown recipient under `deliver_known`, or a `bad_recipient` index (§2.2);
+  - `perm_failed`: a 5xx reply, an unknown recipient under `deliver_known`, or a `bad_recipient` index the tag
+    doesn't already mark delivered (§2.2, §3.2);
   - `temp_failed`: a 4xx, an EOF before the reply, or a connection error.
 - A recipient whose tag says delivered is never delivered again, even when LMTP is reachable.
 - **Unreadable tags:** a tag the bridge can't decode, or a `seslmtp-v<N>` key with an unknown version, blocks
@@ -490,10 +494,16 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
   control character, DEL, `<`, `>`, non-ASCII space, or format (bidi, zero-width) or line and paragraph separator
   characters makes the whole notification `bad_notification`, whatever its length, and no bytes reach LMTP.
   Recipients must also match the RFC 5321 Mailbox grammar with RFC 6531 UTF-8, no unquoted spaces, no address
-  literals, the 254-octet path limit, and the 64-octet local-part and 63-octet ASCII label limits; a recipient that
-  fails only these is `bad_recipient` for its own index (§2.2). Senders get only the character checks and the
-  254-octet limit, each making the message `bad_notification` (§2.2): bounce senders (SRS, VERP) often have longer
-  local parts. The one exception is an empty `mail.source` or one of exactly `<>`, which is the null sender (§2.2).
+  literals, the 254-octet path limit, and the 64-octet local-part and 63-octet ASCII label limits, and must hold
+  no private-use (Co) or unassigned (Cn) code point, noncharacters (U+FDD0 to U+FDEF, U+nFFFE, U+nFFFF)
+  included. Those can't inject commands, but they can make one address look like another. "Unassigned" follows
+  the Unicode tables of the Go toolchain the binary was built with (Unicode 17.0 for Go 1.27), so a newly
+  assigned character is accepted only after a toolchain update. A recipient that fails only these is
+  `bad_recipient` for its own index (§2.2). Senders get only the character checks and the 254-octet limit, each
+  making the message `bad_notification` (§2.2): bounce senders (SRS, VERP) often have longer local parts. They
+  may hold private-use, unassigned and noncharacter code points: a sender never selects a mailbox, and rejecting
+  one would send deliverable mail to the DLQ. The one exception is an empty `mail.source` or one of exactly `<>`,
+  which is the null sender (§2.2).
   The trace-header value is charset-checked.
 - The image has no shell or package manager, runs as UID 65532 with a read-only root filesystem, no capabilities
   and the `RuntimeDefault` seccomp profile. The binary writes nothing to disk (invariant 7); the only state is the
@@ -611,7 +621,7 @@ case without one. Numbers are stable: new cases are appended.
 | 46 | SQS body over 1 MiB | DLQ `bad_notification` |
 | 47 | Duplicate JSON member name, or invalid UTF-8, anywhere in the body | DLQ `bad_notification` |
 | 48 | `objectKey` that doesn't end with `mail.messageId`, or disagrees with `objectKeyPrefix` | DLQ `bad_notification` |
-| 49 | Recipient that only fails the grammar (`a..b@`, over-long, literal, no `@`) next to valid ones | Valid ones delivered; DLQ remainder `bad_recipient` for that index |
+| 49 | Recipient that only fails the recipient checks (`a..b@`, over-long, literal, no `@`, private-use, unassigned or noncharacter code point) next to valid ones | Valid ones delivered; DLQ remainder `bad_recipient` for that index |
 | 50 | Virus or spam verdict `dlq` or `drop` with a `bad_recipient` index | Verdict wins for the whole message: DLQ reason `virus` or `spam`, or every index dropped |
 
 Further cases, to be numbered from 51 as their tests land: verdict `drop` and `dlq`; a missing receive count; `412`
@@ -620,7 +630,8 @@ region parsing; the metrics contract; health semantics; a log-leak storm; `confi
 hold tag; a redrive within one process lifetime reaching the DLQ again; SIZE measurement after an under-declared
 size; DLQ retention below H + 2 days (fail) or below 14 days (warn); `S3_LIFECYCLE_DAYS` below DLQ retention + 2
 days (fail); a redrive target that isn't `DLQ_URL` (fail); an LRU size below its minimum (fail); the LRU eviction
-metrics; and the `deduped` delivery result.
+metrics; the `deduped` delivery result; and a recipient the tag marks delivered that now fails the recipient
+checks (a build with older Unicode tables), which stays delivered, so a message of only such recipients completes.
 
 ## 10. Testing
 
@@ -717,8 +728,9 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   non-ASCII space, a format character or a line or paragraph separator could reach the bridge from an ordinary
   sender, and the §2.2 rule would send a whole message to the DLQ where only one recipient is bad. The same send
   shows whether private-use or unassigned code points, noncharacters (U+FFFE, U+FFFF) or invisible letters
-  (U+3164 HANGUL FILLER) get through; the address checks accept them today, so they could make one address look
-  like another, though they can't inject SMTP commands. Whether to reject them too is open.
+  (U+3164 HANGUL FILLER) get through. Recipients with the first three are `bad_recipient` (owner decision,
+  §5.3). Invisible letters are still accepted, so they could make one address look like another, though they
+  can't inject SMTP commands; whether to reject them too is open.
 - Whether SES ever writes invalid UTF-8 or an unpaired surrogate escape (such as `\ud800`) into the notification,
   most likely in `mail.headers`, which echo header values. The parser rejects the whole body (§2.2): the message
   goes to the DLQ with its object kept. Accepting it instead would let a mangled recipient through, because the

@@ -17,6 +17,7 @@ var fuzzSeeds = []string{
 	`"a\"b"@example.com`, `"a+b"@example.com`, "+a@example.com", "ab@c.example", "a.b+c-d@example.com",
 	"a\r\n@example.com", "<a@example.com>", "a@[192.0.2.1]", "taro..yamada@example.net", "jos\u00e9@b\u00fccher.example",
 	"\u212aate@example.com", "x\u202egro@example.com", "a@example\u3002com", "", "@", `"`, "<>",
+	"a\ue000@example.com", "a\ufdd0@example.com", "a@b\U0010ffff.example", "a\u0378@example.com", "\"\ufffe\"@example.com",
 }
 
 func FuzzParse(f *testing.F) {
@@ -147,8 +148,42 @@ func referenceForbidden(r rune) bool {
 		r >= 0x80 && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r))
 }
 
+// referenceUnlisted: a non-ASCII private-use code point or noncharacter, by their ranges, or one in no Unicode
+// category table but C and Cn (unassigned).
+func referenceUnlisted(r rune) bool {
+	switch {
+	case r <= unicode.MaxASCII:
+		return false
+	case 0xe000 <= r && r <= 0xf8ff, r >= 0xf0000 && r&0xffff <= 0xfffd:
+		return true
+	case 0xfdd0 <= r && r <= 0xfdef, r&0xfffe == 0xfffe:
+		return true
+	}
+	for name, table := range unicode.Categories {
+		if name != "C" && name != "Cn" && unicode.Is(table, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// The implementation and the reference agree on every code point that passes the forbidden-character check,
+// so CI checks the whole range without fuzzing.
+func TestUnlistedMatchesReference(t *testing.T) {
+	t.Parallel()
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !utf8.ValidRune(r) || forbidden(r) {
+			continue
+		}
+		if unlisted(r) != referenceUnlisted(r) {
+			t.Errorf("U+%04X: unlisted = %t, reference = %t", r, unlisted(r), referenceUnlisted(r))
+		}
+	}
+}
+
 func referenceAccepts(s string) bool {
-	if s == "" || len(s) > 254 || !utf8.ValidString(s) || strings.ContainsFunc(s, referenceForbidden) {
+	if s == "" || len(s) > 254 || !utf8.ValidString(s) || strings.ContainsFunc(s, referenceForbidden) ||
+		strings.ContainsFunc(s, referenceUnlisted) {
 		return false
 	}
 	local, domain, ok := strings.CutLast(s, "@")
@@ -169,7 +204,7 @@ func referenceAccepts(s string) bool {
 
 // FuzzCheckForged checks CheckForged against the reference character rules, whatever the length, and the
 // split design §2.2 relies on: a flagged string never parses, and an unflagged one that fails Parse fails only
-// the grammar or the length limits.
+// the grammar, the length limits or the code-point check.
 func FuzzCheckForged(f *testing.F) {
 	for _, s := range fuzzSeeds {
 		f.Add(s)
@@ -193,7 +228,8 @@ func FuzzCheckForged(f *testing.F) {
 		switch {
 		case err != nil && perr == nil:
 			t.Fatal("a flagged string parses")
-		case err == nil && perr != nil && !slices.ContainsFunc([]error{ErrNoAt, ErrLocalPart, ErrDomain, ErrTooLong},
+		case err == nil && perr != nil && !slices.ContainsFunc(
+			[]error{ErrNoAt, ErrLocalPart, ErrDomain, ErrTooLong, ErrCodePoint},
 			func(want error) bool { return exactly(perr, want) }):
 			t.Fatalf("unflagged string fails Parse with %v", perr)
 		}
