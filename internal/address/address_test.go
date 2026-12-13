@@ -276,7 +276,6 @@ func TestZeroAddress(t *testing.T) {
 	uses := map[string]func(){
 		"Wire":          func() { _ = zero.Wire() },
 		"NeedsSMTPUTF8": func() { _ = zero.NeedsSMTPUTF8() },
-		"Digest":        func() { _ = Digest([]Address{valid, zero}) },
 		"Key":           func() { _, _ = zero.Key(defaultOpts) },
 		"DomainKey":     func() { _ = zero.DomainKey() },
 		"WithDetail":    func() { _, _ = zero.WithDetail(Detail{}) },
@@ -328,18 +327,19 @@ func TestDigest(t *testing.T) {
 		h := sha256.Sum256([]byte(s))
 		return hex.EncodeToString(h[:])[:8]
 	}
-	a := mustParse(t, "alice@example.com")
-	b := mustParse(t, "Bob+x@example.net")
+	a := "alice@example.com"
+	b := "Bob+x@example.net"
 	tests := []struct {
 		name  string
-		addrs []Address
+		addrs []string
 		want  string
 	}{
 		{name: "none", addrs: nil, want: "e3b0c442"}, // SHA-256 of the empty string
-		{name: "one", addrs: []Address{a}, want: ref("alice@example.com")},
-		{name: "two", addrs: []Address{a, b}, want: ref("alice@example.com\x00Bob+x@example.net")},
-		{name: "order matters", addrs: []Address{b, a}, want: ref("Bob+x@example.net\x00alice@example.com")},
-		{name: "duplicates count", addrs: []Address{a, a}, want: ref("alice@example.com\x00alice@example.com")},
+		{name: "one", addrs: []string{a}, want: ref("alice@example.com")},
+		{name: "two", addrs: []string{a, b}, want: ref("alice@example.com\x00Bob+x@example.net")},
+		{name: "order matters", addrs: []string{b, a}, want: ref("Bob+x@example.net\x00alice@example.com")},
+		{name: "duplicates count", addrs: []string{a, a}, want: ref("alice@example.com\x00alice@example.com")},
+		{name: "grammar failure kept raw", addrs: []string{a, "Bob..x@example.net"}, want: ref("alice@example.com\x00Bob..x@example.net")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -348,5 +348,94 @@ func TestDigest(t *testing.T) {
 				t.Errorf("Digest() = %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// Each character class of design §5.3 is flagged with its own error, also when the string is over-long, so the
+// length can never hide it (Parse checks the length first).
+func TestCheckForgedClasses(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 300)
+	tests := []struct {
+		s    string
+		want error
+	}{
+		{"", ErrEmpty},
+		{"a\xff@example.com", ErrInvalidUTF8},
+		{"a\xed\xa0\x80@example.com", ErrInvalidUTF8}, // an encoded surrogate
+		{"a\xff\r@example.com", ErrInvalidUTF8},       // UTF-8 is checked before characters
+	}
+	for _, r := range []rune{
+		0x00, '\t', '\n', '\r', 0x1f, 0x7f, '<', '>', 0x80, 0x85, 0x9f, 0xa0, 0x1680, 0x2003, 0x202f, 0x3000, 0x2028,
+		0x2029, 0x200b, 0x200e, 0x202e, 0x2066, 0xfeff, 0xad,
+	} {
+		tests = append(tests, struct {
+			s    string
+			want error
+		}{"a" + string(r) + "b@example.com", ErrForbidden})
+	}
+	for _, tt := range tests {
+		for _, s := range []string{tt.s, long + tt.s} {
+			if s == long {
+				continue // the over-long form of "" isn't empty
+			}
+			if err := CheckForged(s); !exactly(err, tt.want) {
+				t.Errorf("CheckForged(%q) = %v, want %v", s, err, tt.want)
+			}
+			if _, err := Parse(s); err == nil {
+				t.Errorf("Parse(%q) accepted a flagged string", s)
+			}
+		}
+	}
+	if err := CheckForged(long + "\xff"); !exactly(err, ErrInvalidUTF8) {
+		t.Errorf("over-long invalid UTF-8: %v", err)
+	}
+}
+
+// CheckForged flags what no SMTP session can produce, whatever the length; grammar failures aren't flagged.
+func TestCheckForged(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", maxAddress)
+	if !errors.Is(CheckForged(""), ErrEmpty) || !errors.Is(CheckForged("a\xff@example.com"), ErrInvalidUTF8) ||
+		!errors.Is(CheckForged(long+"\r\n@example.com"), ErrForbidden) {
+		t.Error("wrong error")
+	}
+	for _, s := range []string{
+		"", "a\rb@example.com", "a\nb@example.com", "a\x00b@example.com", "<a@example.com>", "a\x7f@example.com",
+		"a\u0085@example.com", "a\u202e@example.com", "a\u200b@example.com", "a\u00a0b@example.com",
+		"a\u2028@example.com", "a\xff@example.com", long + "\r\n@example.com",
+	} {
+		if CheckForged(s) == nil {
+			t.Errorf("%q not flagged", s)
+		}
+	}
+	for _, s := range []string{
+		"alice@example.com", "a..b@example.com", "postmaster", "a b@example.com", "user@[192.0.2.1]",
+		long + "@example.com", "\u00e9l\u00e8ve@example.com",
+	} {
+		if CheckForged(s) != nil {
+			t.Errorf("%q flagged", s)
+		}
+		if _, err := Parse(s); err == nil && s != "alice@example.com" && s != "\u00e9l\u00e8ve@example.com" {
+			t.Errorf("%q parses; the case is meant to fail the grammar", s)
+		}
+	}
+}
+
+// exactly reports whether err is want itself, not a wrapper that could add input.
+func exactly(err, want error) bool { return errors.Is(err, want) && errors.Unwrap(err) == nil }
+
+// Digest refuses NUL inside an entry ("a\x00b" and "a","b" would collide) and an empty entry (nil and {""}).
+func TestDigestRejects(t *testing.T) {
+	t.Parallel()
+	for _, raw := range [][]string{{"a\x00b@example.com"}, {""}, {"a@example.com", ""}} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%q: no panic", raw)
+				}
+			}()
+			_ = Digest(raw)
+		}()
 	}
 }

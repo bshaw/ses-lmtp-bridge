@@ -55,10 +55,41 @@ through a limit of 1 MiB, the SQS maximum.
 
 ### 2.2 SES notification
 
+- JSON is decoded strictly where it matters for safety and leniently elsewhere: member names match
+  case-sensitively, and a duplicate member name or invalid UTF-8 anywhere in the body is `bad_notification`, so no
+  second copy of a field can override the first. Unknown members are ignored. A missing or `null`
+  `notificationType` is `bad_notification`.
 - `notificationType` must be `Received` and `receipt.action.type` must be `S3`, with `bucketName`, `objectKey` and
-  `topicArn`. Anything else is `unsupported_notification`.
+  `topicArn`. Anything else is `unsupported_notification`. A malformed bucket name (outside `[A-Za-z0-9._-]`, 3 to
+  255 characters, which allows legacy names) or a topic ARN that isn't visible ASCII (0x21 to 0x7E) or is over
+  1,024 characters is `bad_notification`.
+- **The object key** is `<prefix><mail.messageId>`. AWS documents `objectKey` as equal to `mail.messageId`, without
+  the rule's prefix, but whether it ever includes the prefix is open (§14), so both forms are accepted: `objectKey`
+  must end with `mail.messageId` (otherwise `bad_notification`), and what comes before it is the prefix. A prefix
+  the notification states, in `objectKey` or in `objectKeyPrefix` (even empty; AWS doesn't document that field in
+  notifications, and it's tolerated in case it appears), must equal `S3_KEY_PREFIX` when that is set (otherwise
+  `unsupported_notification`), and a prefix in both must agree (otherwise `bad_notification`). **When the
+  notification states no prefix, `S3_KEY_PREFIX` is an assumption, not a check:** the key becomes `S3_KEY_PREFIX`
+  followed by the message ID, so a notification from a rule with another prefix resolves to this prefix's object.
+  Every S3 action that publishes to the bridge's topic must therefore store under exactly `S3_KEY_PREFIX` (§3.4).
+  Set `S3_KEY_PREFIX` whenever the rule has a prefix, and end the rule's prefix with `/`: AWS describes a prefix
+  such as `Email` as a folder, and whether SES then adds the `/` itself is open (§14). With a wrong or missing
+  `S3_KEY_PREFIX`, a bare `objectKey` names the wrong object; usually that object doesn't exist and the message
+  goes to the DLQ as `object_missing` with its object kept. A key over 1,024 bytes, with invalid UTF-8, a control,
+  format (bidi, zero-width) or line or paragraph separator character or a backslash, or with an empty, `.` or `..`
+  path segment is `bad_notification`. `internal/config` checks `S3_KEY_PREFIX` against the same rules at start-up,
+  so a bad prefix exits non-zero instead of failing every message.
 - **`receipt.recipients` is the only recipient list.** It holds the envelope recipients the receipt rule matched,
   including Bcc, and excludes other domains. Recipients are never taken from `To:`, `Cc:` or `mail.destination`.
+- **A bad recipient fails alone unless it looks forged.** A recipient that is empty, isn't valid UTF-8, or contains
+  a character SES's SMTP endpoint isn't expected to accept in an address (§5.3: controls, DEL, `<`, `>`, non-ASCII
+  space, format or line and paragraph separator characters; confirmed by a real send, §14) means the notification
+  is forged or corrupt: the whole message is
+  `bad_notification`, wherever that recipient sits and whatever its length. A recipient that only fails the
+  RFC 5321 grammar or its length limits (`a..b@`, a local part over 64 octets, an address literal, a bare
+  `postmaster`, an unquoted space) is a permanent failure of its own index, DLQ reason `bad_recipient`; the others
+  are delivered as usual (§3.2). One bad address in a message, a typo or a deliberate one, never holds up mail to
+  valid recipients, and a redrive can't fix it, so it would otherwise block them for good.
 - `mail.source` is the envelope sender, used for `MAIL FROM`. An empty source or exactly `<>` becomes
   `MAIL FROM:<>`, because SES's rendering of a null sender isn't documented; any other value containing `<` or `>`
   is `bad_notification`. Other senders get only the §5.3 character and length checks, not the recipient grammar
@@ -66,20 +97,18 @@ through a limit of 1 MiB, the SQS maximum.
   and domain around their last `@`; anything else is `bad_notification`. A missing or JSON `null` `mail.source` is
   also `bad_notification`: SES is expected always to send the field. A real SES send of a message with an empty
   sender confirms which form SES uses (§14).
-- `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+`
-  with a length cap at parse time; anything else is `bad_notification`. The RFC 5322 Message-ID
-  (`mail.commonHeaders.messageId`) is never logged.
-- `receipt.spamVerdict` and `receipt.virusVerdict` feed the verdict policy (§3.8).
-- `receipt.processingTimeMillis` is accepted as a string or a number. Decoding is lenient: unknown fields are
-  ignored, because AWS adds fields over time.
-- Optional allowlists, as defence in depth behind IAM: `S3_BUCKET`, `S3_KEY_PREFIX` and the expected topic ARN. A
-  notification that points elsewhere is `unsupported_notification`.
-
-Golden fixtures come from the AWS documentation examples (both shapes), plus synthetic variants for every edge
-case in §9.
-
-### 2.3 The S3 object
-
+- `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+` with
+  a 128-character cap at parse time (SES IDs are about 40); anything else is `bad_notification`. The RFC 5322
+  Message-ID (`mail.commonHeaders.messageId`) is never logged.
+- `receipt.spamVerdict` and `receipt.virusVerdict` feed the verdict policy (§3.8). Their `status` is `PASS`,
+  `FAIL`, `GRAY` or `PROCESSING_FAILED`; a missing verdict or an undocumented status is accepted and counted as
+  `missing` or `other`, and only `FAIL` triggers a policy.
+- `receipt.processingTimeMillis` is accepted as a string or a number (AWS documents a string; its examples show a
+  number). The bridge doesn't use it.
+- Optional allowlists, as defence in depth behind IAM: `S3_BUCKET` and the expected topic ARN are compared exactly;
+  `S3_KEY_PREFIX` is checked only against a prefix the notification states, and is otherwise assumed (above). A
+  notification that fails a check is `unsupported_notification`; under an SNS envelope its `TopicArn` must match
+  too. An SNS confirmation is deleted whatever its topic.
 - The raw message as SES received it, up to 40 MB including headers (the SES S3 action limit), treated as opaque
   bytes. A larger object (`MAX_MESSAGE_BYTES`) is `too_large`, judged from `ContentLength` before any LMTP traffic.
 - Bucket default encryption (SSE-S3 or SSE-KMS) is transparent; SSE-KMS needs `kms:Decrypt`.
@@ -111,9 +140,15 @@ case in §9.
 ### 3.2 Per-message pipeline
 
 1. Parse the body (§2). Unparseable → DLQ `bad_notification`; wrong type or action → `unsupported_notification`;
-   empty `receipt.recipients` → `bad_notification`; more than 1,232 recipients → `too_many_recipients`.
+   empty `receipt.recipients` → `bad_notification`; more than 1,232 recipients → `too_many_recipients`; a
+   forged-looking recipient → `bad_notification`. A recipient that only fails the grammar is marked
+   `bad_recipient` (§2.2) and goes no further: it's never looked up, deduped or sent, and it's a `perm_failed`
+   index in §3.6 whatever the unknown-recipient policy. A verdict `dlq` or `drop` (step 2, §3.8) still applies
+   to the whole message, `bad_recipient` indices included. If every recipient fails the grammar and no verdict
+   `dlq` or `drop` applies, nothing is delivered and the whole message goes to the DLQ as a remainder with reason
+   `bad_recipient`.
 2. Apply the verdict policy (§3.8).
-3. Resolve each recipient through the mailbox map (§3.3) and the unknown-recipient policy.
+3. Resolve each remaining recipient through the mailbox map (§3.3) and the unknown-recipient policy.
 4. Read the progress tag (§3.4) and skip recipients already delivered.
 5. Check that the tag set will have room for our tag; otherwise DLQ `tag_capacity`.
 6. `GetObject`, streamed. `NoSuchKey` is handled as in §3.4.
@@ -165,12 +200,14 @@ SQS standard queues and SNS both deliver at least once, and the process can die 
 deleted". Per-recipient progress therefore lives on the S3 object itself.
 
 - **One SES S3 action per bucket and prefix is a hard requirement** (a Stop action, or distinct prefixes), so each
-  object has exactly one recipient list.
+  object has exactly one recipient list. Distinct prefixes need distinct topics, queues and bridges: one bridge
+  serves one prefix, because a bare `objectKey` gets its prefix from `S3_KEY_PREFIX` (§2.2).
 - **Tag** `seslmtp-v1` = `<h8>.<base32 bitmap>`.
   - The bitmap indexes the raw `receipt.recipients` array in notification order, with no normalisation, so a
     config change or a library upgrade can never move an index. A tag value is at most 256 characters; after the
     9-character `<h8>.` prefix, 247 unpadded base32 characters hold 154 bytes, so 1,232 indices.
-  - `<h8>` is the first 8 hex characters of SHA-256 over the raw recipient strings joined by NUL. It's not a
+  - `<h8>` is the first 8 hex characters of SHA-256 over the raw recipient strings joined by NUL, including
+    recipients that failed the grammar. It's not a
     secret; it detects a broken hard requirement. If the existing tag's h8 differs from this notification's, the
     message goes to the DLQ as `config_conflict`, the object is kept, and nothing is delivered.
   - `PutObjectTagging` replaces the whole set, so writes are read-merge-write and preserve foreign tags. A tag-read
@@ -179,7 +216,7 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
 - **Only "delivered" is persisted.** Indices covered by dedupe of a delivered address count as delivered (§3.3).
   Every other state is recomputed on each attempt from the current config and the LMTP replies:
   - `dropped_by_policy`: unknown recipients under `drop`, and verdict `drop`;
-  - `perm_failed`: a 5xx reply, or an unknown recipient under `deliver_known`;
+  - `perm_failed`: a 5xx reply, an unknown recipient under `deliver_known`, or a `bad_recipient` index (§2.2);
   - `temp_failed`: a 4xx, an EOF before the reply, or a connection error.
 - A recipient whose tag says delivered is never delivered again, even when LMTP is reachable.
 - **Unreadable tags:** a tag the bridge can't decode, or a `seslmtp-v<N>` key with an unknown version, blocks
@@ -275,8 +312,9 @@ The ordering here is invariant 2 in AGENTS.md, and it lives only in `internal/br
 3. Then, for the attempt as a whole ("the delivered indices" include those covered by dedupe, §3.3):
    - **any `temp_failed` index:** tag the delivered indices; no DLQ send; no `DeleteMessage`; back off. Permanent
      failures are simply retried next time, which keeps the DLQ to one entry per message;
-   - **otherwise any `perm_failed` index:** tag the delivered indices → `SendMessage` the remainder to the DLQ →
-     `DeleteMessage`. The object is kept so a redrive can deliver it;
+   - **otherwise any `perm_failed` index** (including `bad_recipient` indices, which are never attempted): tag the
+     delivered indices → `SendMessage` the remainder to the DLQ → `DeleteMessage`. The object is kept so a
+     redrive can deliver it;
    - **otherwise (all delivered or dropped by policy):** complete: tag → apply the completion policy (§3.7) →
      `DeleteMessage`.
 
@@ -295,7 +333,8 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
 Default: deliver everything and let the mailbox's own rules (Sieve) sort spam using SES's headers. Options: virus
 `FAIL` → `dlq` (default), `deliver` or `drop`; spam `FAIL` → `deliver` (default) or `dlq`. Verdict `dlq` sends the
 whole message with reason `virus` or `spam` and keeps the object; verdict `drop` marks every index dropped by
-policy. Verdict counts are metrics (status only).
+policy. A verdict applies to the whole message, `bad_recipient` indices (§2.2) included: under `dlq` the reason is
+the verdict's, and under `drop` they're dropped too. Verdict counts are metrics (status only).
 
 ### 3.9 Dead-letter queue
 
@@ -311,7 +350,8 @@ policy. Verdict counts are metrics (status only).
 
 **Reason codes:** `bad_notification`, `unsupported_notification`, `bad_object`, `object_missing`,
 `encrypted_object_unsupported`, `too_large`, `too_many_recipients`, `tag_capacity`, `config_conflict`,
-`unknown_recipient`, `rcpt_rejected`, `virus`, `spam`, plus `tls_policy` as an error class (not a DLQ reason).
+`unknown_recipient`, `bad_recipient`, `rcpt_rejected`, `virus`, `spam`, plus `tls_policy` as an error class (not a
+DLQ reason).
 
 ### 3.10 Retention
 
@@ -358,12 +398,13 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
   single source of truth, and `docs/configuration.md` will be generated from it.
 - **Required:** `SQS_QUEUE_URL`, `DLQ_URL`, `LMTP_ADDR`, the mailbox map and `S3_LIFECYCLE_DAYS`. Every permanent
   failure goes to the DLQ, so there's no mode without one.
-- **Optional:** `AWS_REGION` (never defaulted; derived from the queue URL if unset), `CONCURRENCY`,
-  `MAX_MESSAGES`, `MAX_MESSAGE_BYTES`, `LMTP_TLS_MODE`, `LMTP_TLS_CA_FILE`, `LMTP_TLS_SERVER_NAME`,
-  `LMTP_TLS_GROUPS`, `LMTP_TLS_CERT_FILE`/`LMTP_TLS_KEY_FILE`, LMTP timeouts, `LMTP_HELO_NAME`,
-  `COMPLETION_POLICY`, `UNKNOWN_RECIPIENT_POLICY`, the verdict policies, `TRACE_HEADER`, `SUBADDRESS_DELIMITER`,
-  `PRESERVE_DETAIL`, `METRICS_ADDR`, `DEBUG_PPROF`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT`, `POST_DOT_TIMEOUT`, `BACKOFF_CAP`,
-  `S3_BUCKET`, `S3_KEY_PREFIX`.
+- **Optional:** `AWS_REGION` (never defaulted; derived from the queue URL if unset), `CONCURRENCY`, `MAX_MESSAGES`,
+  `MAX_MESSAGE_BYTES`, `LMTP_TLS_MODE`, `LMTP_TLS_CA_FILE`, `LMTP_TLS_SERVER_NAME`, `LMTP_TLS_GROUPS`,
+  `LMTP_TLS_CERT_FILE`/`LMTP_TLS_KEY_FILE`, LMTP timeouts, `LMTP_HELO_NAME`, `COMPLETION_POLICY`,
+  `UNKNOWN_RECIPIENT_POLICY`, the verdict policies, `TRACE_HEADER`, `SUBADDRESS_DELIMITER`, `PRESERVE_DETAIL`,
+  `METRICS_ADDR`, `DEBUG_PPROF`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT`, `POST_DOT_TIMEOUT`, `BACKOFF_CAP`, `S3_BUCKET`,
+  `S3_KEY_PREFIX`. An empty `S3_KEY_PREFIX` is the same as leaving it unset: no prefix check, so the check is
+  available only for a rule with a prefix.
 - Settings this document relies on whose names are still to be decided: the quota policy (default temporary),
   local-part case sensitivity (default insensitive), dedupe (default on), the liveness window (default 10 min),
   the AWS-error backoff cap (about 60 s), the LRU size (default 10,000 entries) and the default of
@@ -431,8 +472,9 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
   contents, or LMTP reply text.
 - By construction: `address.Address` keeps its value unexported, and `String`, `GoString`, `Format` and `LogValue`
   all return a redacted form such as `[address]`; only `lmtp` sees the raw value (through `Wire()`). `mailbox` matches
-  through opaque lookup keys and a same-address check, and `progress` gets h8 from a digest function in `address` that
-  returns only the hash. There is no other raw accessor. The
+  through opaque lookup keys and a same-address check, and `progress` gets h8 from `sesnotify`, which computes it
+  over the raw strings with a digest function in `address` and exposes only the hash, behind a func so `fmt` can't
+  print it. There is no other raw accessor. The
   reply parser drops text. A lint rule bans `fmt.Print*`, the `log` package and direct `slog` calls outside
   `internal/obs`.
 - The **canary test** runs the whole pipeline with distinctive addresses, subject and body, on every error path and
@@ -444,13 +486,15 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
 - **Egress:** AWS endpoints and the LMTP server. **Ingress:** one HTTP port with `/metrics`, `/healthz` and
   `/readyz`, GET only, with header timeouts and a body limit. No pprof unless `DEBUG_PPROF` is set, and then only on a
   loopback listener, never the metrics port.
-- **Input validation:** addresses containing CR, LF, NUL or any other C0 or C1 control character, DEL, `<`, `>`,
-  unquoted spaces, non-ASCII space, format (bidi, zero-width) or line and paragraph separator characters, or
-  exceeding the 254-octet path limit are `bad_notification`, and no bytes reach LMTP. Recipients must also match the
-  RFC 5321 Mailbox grammar with RFC 6531 UTF-8, no address literals, and the 64-octet local-part and 63-octet ASCII
-  label limits. Senders get only the checks above (§2.2): bounce senders (SRS, VERP) often have longer local parts. The
-  one exception is an empty `mail.source` or one of exactly `<>`, which is the null sender (§2.2). The trace-header
-  value is charset-checked.
+- **Input validation:** an address that is empty, isn't valid UTF-8, or contains CR, LF, NUL or any other C0 or C1
+  control character, DEL, `<`, `>`, non-ASCII space, or format (bidi, zero-width) or line and paragraph separator
+  characters makes the whole notification `bad_notification`, whatever its length, and no bytes reach LMTP.
+  Recipients must also match the RFC 5321 Mailbox grammar with RFC 6531 UTF-8, no unquoted spaces, no address
+  literals, the 254-octet path limit, and the 64-octet local-part and 63-octet ASCII label limits; a recipient that
+  fails only these is `bad_recipient` for its own index (§2.2). Senders get only the character checks and the
+  254-octet limit, each making the message `bad_notification` (§2.2): bounce senders (SRS, VERP) often have longer
+  local parts. The one exception is an empty `mail.source` or one of exactly `<>`, which is the null sender (§2.2).
+  The trace-header value is charset-checked.
 - The image has no shell or package manager, runs as UID 65532 with a read-only root filesystem, no capabilities
   and the `RuntimeDefault` seccomp profile. The binary writes nothing to disk (invariant 7); the only state is the
   in-memory LRU.
@@ -551,27 +595,32 @@ case without one. Numbers are stable: new cases are appended.
 | 30 | Greeting not 220, or LHLO rejected | Temporary; connection error metric |
 | 31 | Connection dropped after DATA, before every reply | Unreplied recipients are temporary |
 | 32 | Config error at start-up | Exit non-zero with a clear message that cites entries by line or index, never by value |
-| 33 | CR, LF, `<` or `>` in a recipient or `mail.source` (except a whole `mail.source` of exactly `<>`, see §2.2) | DLQ `bad_notification`; no bytes sent to LMTP |
+| 33 | CR, LF, `<` or `>` in any recipient or `mail.source` (except a whole `mail.source` of exactly `<>`, see §2.2) | Whole message to the DLQ as `bad_notification`, even with valid recipients; no bytes sent to LMTP |
 | 34 | Same recipient twice, or two aliases with one target | Delivered once; every covered index tagged delivered (§3.3) |
 | 35 | Two workers receive SNS duplicates of one message | The per-object lock serialises them; the second finds the tags |
 | 36 | Heartbeat fails with an invalid receipt handle | Abort before `.`; no tag, no delete |
 | 37 | S3 body stream errors mid-DATA | Drop the connection before `.`; temporary; fresh GET on retry |
 | 38 | Zero-byte object | DLQ `bad_object` |
 | 39 | Object over `MAX_MESSAGE_BYTES` | `too_large`, from `ContentLength`, before DATA |
-| 40 | Unexpected bucket, prefix or topic | `unsupported_notification` |
+| 40 | Unexpected bucket or topic, or a stated prefix (`objectKey` or `objectKeyPrefix`) other than `S3_KEY_PREFIX` | `unsupported_notification` |
 | 41 | Redriven message with our `bridge_*` attributes | Processed normally; only `bridge_redrive_by` is read |
 | 42 | No room for our tag | DLQ `tag_capacity`, object kept |
 | 43 | AWS endpoint, proxy or LMTP server without PQ (or without TLS) | Handshake fails as `tls_policy`; SQS or credential path: `/healthz` eventually fails; S3 or LMTP: metric and alert, `/healthz` unaffected |
 | 44 | Negative message age from clock skew | Clamped to 0, debug-level skew hint |
 | 45 | Fixtures with bare LF, CR or NUL | `.gitattributes` keeps them byte-exact; CI checks fixture hashes |
+| 46 | SQS body over 1 MiB | DLQ `bad_notification` |
+| 47 | Duplicate JSON member name, or invalid UTF-8, anywhere in the body | DLQ `bad_notification` |
+| 48 | `objectKey` that doesn't end with `mail.messageId`, or disagrees with `objectKeyPrefix` | DLQ `bad_notification` |
+| 49 | Recipient that only fails the grammar (`a..b@`, over-long, literal, no `@`) next to valid ones | Valid ones delivered; DLQ remainder `bad_recipient` for that index |
+| 50 | Virus or spam verdict `dlq` or `drop` with a `bad_recipient` index | Verdict wins for the whole message: DLQ reason `virus` or `spam`, or every index dropped |
 
-Further cases, to be numbered from 46 as their tests land: verdict `drop` and `dlq`; a 1 MiB SQS body; a missing
-receive count; `412` on delete; the `retain` policy; `drop` for unknown recipients; dedupe off; the LRU-loss false
-alarm; CLI flags; region parsing; the metrics contract; health semantics; a log-leak storm; `config_conflict` with
-and without the hold tag; a redrive within one process lifetime reaching the DLQ again; SIZE measurement after
-an under-declared size; DLQ retention below H + 2 days (fail) or below 14 days (warn); `S3_LIFECYCLE_DAYS` below DLQ
-retention + 2 days (fail); a redrive target that isn't `DLQ_URL` (fail); an LRU size below its minimum (fail); the
-LRU eviction metrics; and the `deduped` delivery result.
+Further cases, to be numbered from 51 as their tests land: verdict `drop` and `dlq`; a missing receive count; `412`
+on delete; the `retain` policy; `drop` for unknown recipients; dedupe off; the LRU-loss false alarm; CLI flags;
+region parsing; the metrics contract; health semantics; a log-leak storm; `config_conflict` with and without the
+hold tag; a redrive within one process lifetime reaching the DLQ again; SIZE measurement after an under-declared
+size; DLQ retention below H + 2 days (fail) or below 14 days (warn); `S3_LIFECYCLE_DAYS` below DLQ retention + 2
+days (fail); a redrive target that isn't `DLQ_URL` (fail); an LRU size below its minimum (fail); the LRU eviction
+metrics; and the `deduped` delivery result.
 
 ## 10. Testing
 
@@ -663,7 +712,24 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
 - Whether release-please's commits are verified as the agent App.
 - Whether dedupe also applies against an address delivered in an earlier attempt (for example after a recipient
   is added to the map and its remainder is redriven), §3.3.
-- Whether `objectKey` includes the rule's prefix; until settled, both forms are accepted and checked against
-  `S3_KEY_PREFIX`.
+- Which characters SES's inbound SMTP endpoint accepts in `RCPT TO`: whether it supports SMTPUTF8 or passes 8-bit
+  bytes through. Third-party reports say it doesn't; no AWS document says so. If it does, a recipient with a
+  non-ASCII space, a format character or a line or paragraph separator could reach the bridge from an ordinary
+  sender, and the §2.2 rule would send a whole message to the DLQ where only one recipient is bad. The same send
+  shows whether private-use or unassigned code points, noncharacters (U+FFFE, U+FFFF) or invisible letters
+  (U+3164 HANGUL FILLER) get through; the address checks accept them today, so they could make one address look
+  like another, though they can't inject SMTP commands. Whether to reject them too is open.
+- Whether SES ever writes invalid UTF-8 or an unpaired surrogate escape (such as `\ud800`) into the notification,
+  most likely in `mail.headers`, which echo header values. The parser rejects the whole body (§2.2): the message
+  goes to the DLQ with its object kept. Accepting it instead would let a mangled recipient through, because the
+  decoder replaces invalid bytes with U+FFFD. A test send with raw 8-bit header bytes answers it.
+- Whether `objectKey` ever includes the rule's prefix, whether notifications ever carry `objectKeyPrefix`, and
+  whether SES adds a `/` after a prefix. AWS documents `objectKey` as equal to `mail.messageId`. Two undocumented
+  shapes would send every notification to the DLQ (object kept): SES adding a `/` after a prefix that already ends
+  in one (`mail//<id>` has an empty segment), and an `objectKeyPrefix` without its `/` next to an `objectKey` with
+  it (they disagree). A real send with a prefixed rule (one prefix ending in `/`, one without) settles all of these
+  before go-live; until then both key forms are accepted and operators end the prefix with `/` (§2.2).
 - The exact S3 metadata names that identify SES client-side-encrypted objects, and how the
-  `AMAZON_SES_SETUP_NOTIFICATION` object should be documented for operators.
+  `AMAZON_SES_SETUP_NOTIFICATION` object should be documented for operators. If SES publishes a notification for
+  it, the parser sends it to the DLQ as `bad_notification` (its key isn't a valid message ID); the real send shows
+  whether it should be classified and deleted like an SNS confirmation instead.

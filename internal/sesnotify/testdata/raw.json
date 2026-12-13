@@ -1,0 +1,41 @@
+{
+  "notificationType": "Received",
+  "receipt": {
+    "timestamp": "2026-12-13T09:15:02.104Z",
+    "processingTimeMillis": 406,
+    "recipients": [
+      "alice@example.com",
+      "bob+lists@example.com"
+    ],
+    "spamVerdict": {"status": "PASS"},
+    "virusVerdict": {"status": "PASS"},
+    "spfVerdict": {"status": "PASS"},
+    "dkimVerdict": {"status": "PASS"},
+    "dmarcVerdict": {"status": "GRAY"},
+    "action": {
+      "type": "S3",
+      "topicArn": "arn:aws:sns:eu-west-1:111122223333:ses-inbound",
+      "bucketName": "example-inbound-mail",
+      "objectKey": "d6iitobk75ur44p8kdnnp7g2n800"
+    }
+  },
+  "mail": {
+    "timestamp": "2026-12-13T09:15:02.104Z",
+    "source": "sender@example.net",
+    "messageId": "d6iitobk75ur44p8kdnnp7g2n800",
+    "destination": ["alice@example.com"],
+    "headersTruncated": false,
+    "headers": [
+      {"name": "From", "value": "Sender <sender@example.net>"},
+      {"name": "To", "value": "alice@example.com"},
+      {"name": "Subject", "value": "Fixture"}
+    ],
+    "commonHeaders": {
+      "returnPath": "sender@example.net",
+      "from": ["Sender <sender@example.net>"],
+      "to": ["alice@example.com"],
+      "messageId": "<fixture@example.net>",
+      "subject": "Fixture"
+    }
+  }
+}

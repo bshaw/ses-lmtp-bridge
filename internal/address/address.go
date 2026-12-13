@@ -176,17 +176,40 @@ func (Address) LogValue() slog.Value { return slog.StringValue(Redacted) }
 // MarshalText returns [Redacted], so encoders never see the value.
 func (Address) MarshalText() ([]byte, error) { return []byte(Redacted), nil }
 
-// Digest returns the first 8 hex characters of SHA-256 over the raw addresses joined by NUL (design §3.4,
-// h8). The order matters and nothing is normalised. It panics on a zero Address.
-func Digest(addrs []Address) string {
+// Digest returns the first 8 hex characters of SHA-256 over the raw recipient strings joined by NUL (design
+// §3.4, h8). It takes strings, not Addresses, because the tag covers every recipient in the notification,
+// including those that failed the grammar. The order matters and nothing is normalised. The strings are joined
+// by NUL, so they must have passed CheckForged; Digest panics on an empty entry or one containing NUL, either of
+// which would let two different lists share a digest.
+func Digest(raw []string) string {
 	h := sha256.New()
-	for i, a := range addrs {
+	for i, s := range raw {
+		if s == "" || strings.IndexByte(s, 0) >= 0 {
+			panic("address: Digest input is empty or contains NUL")
+		}
 		if i > 0 {
 			_, _ = h.Write([]byte{0})
 		}
-		_, _ = h.Write([]byte(a.Wire()))
+		_, _ = h.Write([]byte(s))
 	}
 	return hex.EncodeToString(h.Sum(nil))[:8]
+}
+
+// CheckForged returns ErrEmpty, ErrInvalidUTF8 or ErrForbidden when s holds something no SMTP session can put
+// in an address: it's empty, it isn't valid UTF-8, or it contains a character of design §5.3 (a control, DEL,
+// '<', '>', a Unicode space other than ASCII space, a format or a line or paragraph separator character). Length
+// isn't considered, so an overlong string with such a character is still reported. A notification with such a
+// recipient is forged or corrupt. Anything else, including a string that fails the grammar, returns nil.
+func CheckForged(s string) error {
+	switch {
+	case s == "":
+		return ErrEmpty
+	case !utf8.ValidString(s):
+		return ErrInvalidUTF8
+	case strings.ContainsFunc(s, forbidden):
+		return ErrForbidden
+	}
+	return nil
 }
 
 // checkCommon applies the checks every address gets: design §5.3 injection and length rules.

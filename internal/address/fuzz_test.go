@@ -5,6 +5,7 @@ package address
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -164,4 +165,37 @@ func referenceAccepts(s string) bool {
 		}
 	}
 	return true
+}
+
+// FuzzCheckForged checks CheckForged against the reference character rules, whatever the length, and the
+// split design §2.2 relies on: a flagged string never parses, and an unflagged one that fails Parse fails only
+// the grammar or the length limits.
+func FuzzCheckForged(f *testing.F) {
+	for _, s := range fuzzSeeds {
+		f.Add(s)
+		f.Add(strings.Repeat("a", maxAddress) + s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		err := CheckForged(s)
+		var want error
+		switch {
+		case s == "":
+			want = ErrEmpty
+		case !utf8.ValidString(s):
+			want = ErrInvalidUTF8
+		case strings.ContainsFunc(s, referenceForbidden):
+			want = ErrForbidden
+		}
+		if !exactly(err, want) {
+			t.Fatalf("CheckForged = %v, want %v", err, want)
+		}
+		_, perr := Parse(s)
+		switch {
+		case err != nil && perr == nil:
+			t.Fatal("a flagged string parses")
+		case err == nil && perr != nil && !slices.ContainsFunc([]error{ErrNoAt, ErrLocalPart, ErrDomain, ErrTooLong},
+			func(want error) bool { return exactly(perr, want) }):
+			t.Fatalf("unflagged string fails Parse with %v", perr)
+		}
+	})
 }
