@@ -82,6 +82,15 @@ linters:
         - pattern: .*
           pkg: ^log/slog$
           msg: "privacy: log through internal/obs, not slog directly (design §5.2)"
+        # Raw addresses reach only the LMTP client (design §5.2). The exclusion below lets internal/lmtp
+        # and internal/address call Wire. Not caught, so reviewers must reject them: calls through an
+        # interface that declares `Wire() string` or a type parameter constrained by one, calls through
+        # a struct that embeds address.Address, reflection, unsafe or go:linkname, and any internal/lmtp
+        # helper that hands the raw value back out. The message must not contain "privacy:", or the
+        # internal/obs exclusion would also exempt obs.
+        - pattern: ^address\.Address\.Wire$
+          pkg: ^github\.com/bshaw/ses-lmtp-bridge/internal/address$
+          msg: "raw addresses are for internal/lmtp only (design §5.2)"
         # Tests are never skipped (design §10, AGENTS.md). These apply everywhere, internal/obs included.
         - pattern: ^testing\.Short$
           msg: tests are never skipped
@@ -118,6 +127,11 @@ linters:
       # names are allowed outside internal/obs; slog.String, slog.Any, loggers and handlers aren't.
       - linters: [forbidigo]
         text: use of `slog\.(LogValuer|Value|StringValue)`
+      # Address.Wire (see the forbidigo rule above). Anchored to the end of the message so that a
+      # string literal in a forbidden call's receiver can't match it.
+      - path: ^internal/(lmtp|address)/
+        linters: [forbidigo]
+        text: 'raw addresses are for internal/lmtp only \(design §5\.2\)"$'
       # Test fakes return ad-hoc errors.
       - path: _test\.go$
         linters: [err113]
