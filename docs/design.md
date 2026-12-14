@@ -142,17 +142,19 @@ through a limit of 1 MiB, the SQS maximum.
 
 1. Parse the body (§2). Unparseable → DLQ `bad_notification`; wrong type or action → `unsupported_notification`;
    empty `receipt.recipients` → `bad_notification`; more than 1,232 recipients → `too_many_recipients`; a
-   forged-looking recipient → `bad_notification`. A recipient that only fails the recipient checks (§2.2) is
-   marked `bad_recipient` and goes no further: it's never looked up, deduped or sent, and it's a `perm_failed`
-   index in §3.6 whatever the unknown-recipient policy. An index the tag already marks delivered stays delivered
-   whatever this parse says (invariant 3): "unassigned" follows the build's Unicode tables (§5.3), so a rollback
-   to an older build can reject a recipient a newer one delivered to. A verdict `dlq` or `drop` (step 2, §3.8)
-   still applies to the whole message, `bad_recipient` indices included. If every recipient the tag doesn't
-   already mark delivered fails the recipient checks, and no verdict `dlq` or `drop` applies, nothing is sent and
-   the message goes to the DLQ as a remainder with reason `bad_recipient`.
+   forged-looking recipient → `bad_notification`. A recipient that only fails the recipient checks (§2.2) is marked
+   `bad_recipient` and goes no further: it's never looked up, deduped or sent, and it's a `perm_failed` index in
+   §3.6 whatever the unknown-recipient policy. An index the tag already marks delivered stays delivered whatever
+   this parse says (invariant 3): "unassigned" follows the build's Unicode tables (§5.3), so a rollback to an older
+   build can reject a recipient a newer one delivered to. A verdict `dlq` or `drop` (step 2, §3.8) still applies to
+   the whole message, `bad_recipient` indices included. If every recipient the tag (read in step 3) doesn't already
+   mark delivered fails the recipient checks, and no verdict `dlq` or `drop` applies, nothing is sent and the
+   message goes to the DLQ as a remainder with reason `bad_recipient`.
 2. Apply the verdict policy (§3.8).
-3. Resolve each remaining recipient through the mailbox map (§3.3) and the unknown-recipient policy.
-4. Read the progress tag (§3.4) and skip recipients already delivered.
+3. Read the progress tag (§3.4) and skip recipients already delivered.
+4. Resolve each pending recipient (neither delivered nor `bad_recipient`) through the mailbox map (§3.3) and the
+   unknown-recipient policy. Recipients already delivered are never resolved, so a later map change can't make
+   them unknown or merge them by dedupe.
 5. Check that the tag set will have room for our tag; otherwise DLQ `tag_capacity`.
 6. `GetObject`, streamed. `NoSuchKey` is handled as in §3.4.
 7. Deliver over LMTP to the remaining recipients (§3.5).
@@ -160,7 +162,7 @@ through a limit of 1 MiB, the SQS maximum.
 
 ### 3.3 Mailbox map
 
-An explicit map from envelope recipient (or `@domain` wildcard) to the LMTP `RCPT TO` address:
+An explicit map from envelope recipient (or, under `domains`, a whole domain) to the LMTP `RCPT TO` address:
 
 ```yaml
 mailboxes:
@@ -176,26 +178,50 @@ unknown_recipient_policy: deliver_known   # deliver_known | dlq | drop
   ones (KELVIN SIGN onto `k`), which would let a different address match. Non-ASCII characters compare exactly,
   with no Unicode normalisation, and domains aren't converted to IDNA A-labels, so a U-label matches only the
   identical U-label (§14).
-- **Subaddressing:** the lookup strips `+detail` (delimiter configurable, default `+`). `RCPT TO` is the mapped
+- **Lookup:** an exact `mailboxes` entry first, then the recipient's domain under `domains`; anything else is
+  unknown.
+- **Subaddressing:** the lookup strips `+detail` (delimiter configurable, default `+`; the local part is cut at the
+  first delimiter, a local part that starts with a delimiter has no detail, and nor has a quoted one). Delimiters
+  must be distinct characters from the non-alphanumeric atext characters ``!#$%&'*+-/=?^_`{|}~``: letters and
+  digits would cut ordinary local parts. `RCPT TO` is the mapped
   target with the original detail re-attached when `PRESERVE_DETAIL=true` (the default), or the bare target when
-  it's false, so the server's own delimiter handling and Sieve `:detail` keep working.
-- **Dedupe:** recipients that resolve to the same final wire address are delivered once (configurable, on by
-  default). Once that address is delivered, every index in the attempt that maps to it is persisted as delivered in the
-  bitmap, in the same tag write, so a later config change (dedupe off, or a different map) never delivers those
-  indices again. Whether a pending index also dedupes against an address delivered in an earlier attempt is
-  **(open)**.
+  it's false, so the server's own delimiter handling and Sieve `:detail` keep working. A recipient whose target
+  would exceed the RFC 5321 length limits with its detail re-attached is a `perm_failed` index with reason
+  `bad_recipient`: delivering to the bare target would quietly drop the detail.
+- **Server delimiters must cover the bridge's.** With `PRESERVE_DETAIL=true`, the LMTP server decides which user a
+  `RCPT TO` reaches by cutting the local part at its own delimiters (Dovecot `recipient_delimiter`). Every bridge
+  delimiter must also be a server delimiter. Otherwise the detail becomes part of the user name: with bridge
+  delimiters `+-` and a server cutting only at `+`, `bob-admin@` resolves to `bob@` here but reaches a server
+  user `bob-admin` that the map never lists. If the server can't be configured to match, set
+  `PRESERVE_DETAIL=false`. The default `+` matches Dovecot's default. SES exact-address rules already accept
+  `+label` variants, so other delimiters matter mostly with domain rules.
+- **A target may carry its own detail** (`alice+lists@`). With `PRESERVE_DETAIL=true` the recipient's detail is
+  appended after it, so `bob+x@` becomes `alice+lists+x@` and Sieve `:detail` sees `lists+x`.
+- **Dedupe:** recipients that resolve to the same `RCPT TO` address, apart from the ASCII case of the domain
+  (RFC 5321 §2.4), are delivered once (configurable, on by default); the first form is sent. The local part, detail
+  included, must match exactly, so `alice+a@` and `alice+b@` are delivered separately to one mailbox: merging them
+  would break Sieve `:detail`. Many detail variants in one message therefore mean many copies, at most one per
+  recipient (1,232, §3.2); the server's quota is the control. Once that address is delivered, every index in the
+  attempt that maps to it is persisted as delivered in the bitmap, in the same tag write, so a later config change
+  (dedupe off, or a different map) never delivers those indices again. Whether a pending index also dedupes against
+  an address delivered in an earlier attempt is **(open)**.
 - **Unknown recipients** (not in the map; an LMTP `550 5.1.1` is a different case, `rcpt_rejected`):
   - `deliver_known` (default): known recipients are delivered; unknown ones are permanent failures and go to the
     DLQ as a remainder with reason `unknown_recipient`. After the map is fixed, a redrive delivers them without
     duplicating anyone else.
-  - `dlq`: if any recipient is unknown, nothing is delivered and the whole message goes to the DLQ.
+  - `dlq`: if any pending recipient is unknown, nothing is delivered and the whole message goes to the DLQ with
+    reason `unknown_recipient`.
   - `drop` (discouraged): unknown recipients are dropped, with a metric and a log.
   - Every recipient unknown → DLQ `unknown_recipient` under every policy except `drop`.
 - Operators should list exact recipient addresses in the SES receipt rule, so SES rejects unknown addresses during
   the SMTP session. An unknown recipient at the bridge then means the rule and the map disagree, which deserves an
   alert.
-- The map is validated at start-up (syntax, duplicates, empty targets); an invalid map exits non-zero. Config errors
-  cite an entry by line or index, never by value. There's no hot reload: a config change means a restart.
+- The map is validated at start-up; an invalid map exits non-zero. It must have at least one entry. Sources and
+  targets must pass the recipient checks (§2.2), and a `domains` source the domain part of them. A `mailboxes`
+  source can't carry a detail (no recipient could match it), and no source may repeat an earlier one in its
+  section once normalised. With subaddressing on and `PRESERVE_DETAIL=true`, a target can't have a quoted local
+  part, which can't take a detail. Config errors cite an entry by line or index, never by value. There's no hot
+  reload: a config change means a restart.
 
 ### 3.4 Progress tags and idempotency
 
@@ -226,8 +252,9 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
 - **Only "delivered" is persisted.** Indices covered by dedupe of a delivered address count as delivered (§3.3).
   Every other state is recomputed on each attempt from the current config and the LMTP replies:
   - `dropped_by_policy`: unknown recipients under `drop`, and verdict `drop`;
-  - `perm_failed`: a 5xx reply, an unknown recipient under `deliver_known`, or a `bad_recipient` index the tag
-    doesn't already mark delivered (§2.2, §3.2);
+  - `perm_failed`: a 5xx reply, an unknown recipient under `deliver_known`, a target too long for the
+    recipient's detail (`bad_recipient`, §3.3), or a `bad_recipient` index the tag doesn't already mark delivered
+    (§2.2, §3.2);
   - `temp_failed`: a 4xx, an EOF before the reply, or a connection error.
 - A recipient whose tag says delivered is never delivered again, even when LMTP is reachable.
 - **Unreadable tags:** a `seslmtp-v1` the bridge can't decode, a key starting `seslmtp-v` other than `seslmtp-v1`
@@ -672,8 +699,9 @@ region parsing; the metrics contract; health semantics; a log-leak storm; `confi
 hold tag; a redrive within one process lifetime reaching the DLQ again; SIZE measurement after an under-declared
 size; DLQ retention below H + 2 days (fail) or below 14 days (warn); `S3_LIFECYCLE_DAYS` below DLQ retention + 2
 days (fail); a redrive target that isn't `DLQ_URL` (fail); an LRU size below its minimum (fail); the LRU eviction
-metrics; the `deduped` delivery result; and a recipient the tag marks delivered that now fails the recipient
-checks (a build with older Unicode tables), which stays delivered, so a message of only such recipients completes.
+metrics; the `deduped` delivery result; a target too long for the recipient's detail; and a recipient the tag marks
+delivered that now fails the recipient checks (a build with older Unicode tables), which stays delivered, so a
+message of only such recipients completes.
 
 ## 10. Testing
 
@@ -769,6 +797,11 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   delivered, or under `delete` find the object gone and count it as done: silent loss instead of
   `config_conflict`. 16 hex characters would cut the tag to 1,192 indices and still fall to about 2³² hashes;
   resisting it needs a much longer digest or a keyed MAC. It needs the hard requirement broken first.
+- Whether SES treats a quoted local part (`"bob"@example.com`) as the same recipient as its unquoted form when
+  matching receipt rules. The bridge compares local parts as written, so a quoted form misses its `mailboxes`
+  entry: without a domain catch-all it's unknown (the DLQ under the default policy), and with one it's delivered
+  to the catch-all target rather than the listed mailbox. Canonicalising a quoted
+  local part that is a valid dot-string would fix it, once a real send shows SES accepts such recipients.
 - Whether dedupe also applies against an address delivered in an earlier attempt (for example after a recipient
   is added to the map and its remainder is redriven), §3.3.
 - Which characters SES's inbound SMTP endpoint accepts in `RCPT TO`: whether it supports SMTPUTF8 or passes 8-bit

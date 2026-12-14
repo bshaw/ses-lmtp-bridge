@@ -235,3 +235,24 @@ func FuzzCheckForged(f *testing.F) {
 		}
 	})
 }
+
+// FuzzParseDomainKey checks ParseDomainKey against Parse: a domain is accepted exactly when an address with
+// the shortest local part and that domain is, and then its key is that address's DomainKey.
+func FuzzParseDomainKey(f *testing.F) {
+	for _, s := range fuzzSeeds {
+		f.Add(s)
+		if _, domain, ok := strings.CutLast(s, "@"); ok {
+			f.Add(domain)
+		}
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		k, err := ParseDomainKey(s)
+		a, perr := Parse("a@" + s)
+		if (err == nil) != (perr == nil) {
+			t.Fatalf("ParseDomainKey error = %v, Parse error = %v", err, perr)
+		}
+		if err == nil && k != a.DomainKey() {
+			t.Fatal("key differs from DomainKey")
+		}
+	})
+}

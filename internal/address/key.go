@@ -86,6 +86,32 @@ func (a Address) DomainKey() Key {
 	return mac("d", foldASCII(v.raw[v.at+1:]))
 }
 
+// ParseDomainKey validates s as a recipient domain, with the checks [Parse] applies to the part after the
+// '@', and returns its lookup key, equal to [Address.DomainKey] of every address in that domain. It's for the
+// per-domain catch-alls in the mailbox map. Like Parse, its errors never include the input.
+func ParseDomainKey(s string) (Key, error) {
+	if err := checkCommon(s); err != nil {
+		return Key{}, err
+	}
+	if strings.ContainsFunc(s, unlisted) {
+		return Key{}, ErrCodePoint
+	}
+	if len(s) > maxAddress-2 { // room for the shortest local part and the '@'
+		return Key{}, ErrTooLong
+	}
+	if err := checkDomain(s); err != nil {
+		return Key{}, err
+	}
+	return mac("d", foldASCII(s)), nil
+}
+
+// AcceptsDetail reports whether [Address.WithDetail] can add a detail to a: false for a quoted local part and
+// for the null reverse-path.
+func (a Address) AcceptsDetail() bool {
+	v := a.get()
+	return !v.null && !v.quoted
+}
+
 // WithDetail returns a with d appended to its local part, re-validated as a recipient. An empty d returns
 // a unchanged. A result over the RFC 5321 limits is [ErrDetailTooLong].
 func (a Address) WithDetail(d Detail) (Address, error) {

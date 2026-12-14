@@ -184,3 +184,66 @@ func mustReversePath(t *testing.T, s string) Address {
 	}
 	return a
 }
+
+func TestParseDomainKey(t *testing.T) {
+	t.Parallel()
+	labels := strings.Repeat("c", 63) + "." + strings.Repeat("d", 63) + "." + strings.Repeat("e", 63) + "."
+	atLimit := labels + strings.Repeat("f", 60) // 252 octets: a one-octet local part and '@' make 254
+	for _, s := range []string{"example.com", "EXAMPLE.Com", "xn--bcher-kva.example", "b\u00fccher.example", atLimit} {
+		k, err := ParseDomainKey(s)
+		if err != nil {
+			t.Errorf("ParseDomainKey(%q) error = %v", s, err)
+			continue
+		}
+		if want := mustParse(t, "a@"+s).DomainKey(); k != want {
+			t.Errorf("ParseDomainKey(%q) differs from DomainKey", s)
+		}
+		if k == key(t, "a@"+s, defaultOpts) {
+			t.Errorf("ParseDomainKey(%q) equals an address key", s)
+		}
+	}
+	if k, _ := ParseDomainKey("Example.COM"); k != mustParse(t, "bob@example.com").DomainKey() {
+		t.Error("domain case not folded")
+	}
+	tests := []struct {
+		s    string
+		want error
+	}{
+		{"", ErrEmpty},
+		{labels + strings.Repeat("f", 61), ErrTooLong},
+		{strings.Repeat("a", 255), ErrTooLong},
+		{"example.com\r", ErrForbidden},
+		{"exa<mple.com", ErrForbidden},
+		{"\xffexample.com", ErrInvalidUTF8},
+		{"ex\U000f0000ample.com", ErrCodePoint},
+		{"a@example.com", ErrDomain},
+		{"@example.com", ErrDomain},
+		{"example..com", ErrDomain},
+		{".example.com", ErrDomain},
+		{"-example.com", ErrDomain},
+		{"[192.0.2.1]", ErrDomain},
+		{"example\u3002com", ErrDomain},
+		{strings.Repeat("a", 64) + ".com", ErrDomain},
+	}
+	for _, tt := range tests {
+		k, err := ParseDomainKey(tt.s)
+		if !errors.Is(err, tt.want) {
+			t.Errorf("ParseDomainKey(%d octets) error = %v, want %v", len(tt.s), err, tt.want)
+		}
+		if k != (Key{}) {
+			t.Errorf("ParseDomainKey(%d octets) returned a key with an error", len(tt.s))
+		}
+	}
+}
+
+func TestAcceptsDetail(t *testing.T) {
+	t.Parallel()
+	for s, want := range map[string]bool{"bob@example.net": true, "b.b@example.net": true, `"b b"@example.net`: false, `"bob"@example.net`: false} {
+		if got := mustParse(t, s).AcceptsDetail(); got != want {
+			t.Errorf("AcceptsDetail(%q) = %v, want %v", s, got, want)
+		}
+	}
+	if Null().AcceptsDetail() {
+		t.Error("null AcceptsDetail")
+	}
+}
