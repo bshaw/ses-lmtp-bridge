@@ -296,6 +296,9 @@ func (m *Map) Resolve(rs []Recipient) Plan {
 		default:
 			if m.preserve {
 				var err error
+				// The target is a validated unquoted dot-string and d was cut from one at an atext
+				// delimiter, so the join is still a valid dot-string: only the length checks can fail.
+				// Revisit this mapping if WithDetail gains other errors.
 				if t, err = t.WithDetail(d); err != nil {
 					p.Results[i].Status = DetailTooLong
 					continue

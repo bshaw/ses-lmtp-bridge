@@ -147,11 +147,11 @@ through a limit of 1 MiB, the SQS maximum.
    §3.6 whatever the unknown-recipient policy. An index the tag already marks delivered stays delivered whatever
    this parse says (invariant 3): "unassigned" follows the build's Unicode tables (§5.3), so a rollback to an older
    build can reject a recipient a newer one delivered to. A verdict `dlq` or `drop` (step 2, §3.8) still applies to
-   the whole message, `bad_recipient` indices included. If every recipient the tag (read in step 3) doesn't already
-   mark delivered fails the recipient checks, and no verdict `dlq` or `drop` applies, nothing is sent and the
-   message goes to the DLQ as a remainder with reason `bad_recipient`.
+   the whole message, `bad_recipient` indices included.
 2. Apply the verdict policy (§3.8).
-3. Read the progress tag (§3.4) and skip recipients already delivered.
+3. Read the progress tag (§3.4) and skip recipients already delivered. If every recipient the tag doesn't mark
+   delivered failed the recipient checks in step 1, nothing is sent and the message goes to the DLQ as a remainder
+   with reason `bad_recipient`.
 4. Resolve each pending recipient (neither delivered nor `bad_recipient`) through the mailbox map (§3.3) and the
    unknown-recipient policy. Recipients already delivered are never resolved, so a later map change can't make
    them unknown or merge them by dedupe.
