@@ -45,15 +45,25 @@ linters:
 
     depguard:
       rules:
-        # Adding a dependency is a visible gate-file change: extend this list in the same PR.
+        # Adding a dependency is a visible gate-file change: extend these lists in their own PR, before the code
+        # that imports the dependency.
         all:
           list-mode: strict
-          files: ["$all"]
+          files: ["$all", "!**/internal/config/*.go"]
           allow:
             - $gostd
             # Exact module path and its packages: a bare prefix would also allow ses-lmtp-bridge-*.
             - github.com/bshaw/ses-lmtp-bridge$
             - github.com/bshaw/ses-lmtp-bridge/
+        # The mailbox-map file parser (design §4), only in internal/config.
+        config:
+          list-mode: strict
+          files: ["**/internal/config/*.go"]
+          allow:
+            - $gostd
+            - github.com/bshaw/ses-lmtp-bridge$
+            - github.com/bshaw/ses-lmtp-bridge/
+            - go.yaml.in/yaml/v4$
 
     exhaustive:
       default-signifies-exhaustive: false
