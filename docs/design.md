@@ -126,21 +126,43 @@ through a limit of 1 MiB, the SQS maximum.
 
 ### 3.1 Poll loop
 
-- `ReceiveMessage` with a 20 s long poll and the `ApproximateReceiveCount` and `SentTimestamp` attributes.
-- Messages are processed by a bounded worker pool, `CONCURRENCY` workers (default 1). `MAX_MESSAGES` defaults to
-  `CONCURRENCY`; a larger batch is allowed only because every held receipt handle is heartbeated.
-- **Visibility heartbeat:** while a message is in progress, `ChangeMessageVisibility` keeps it hidden. The queue's
-  visibility timeout is read with `GetQueueAttributes`, not configured. The heartbeat stops before SQS's 12-hour cap
-  and releases the message with the backoff below. AWS documents the cap as "12 hours from when the message is first
-  received", and extending the timeout doesn't reset it, so the bridge counts from the first receive. Whether a later
-  receive of the same message gets a fresh 12 hours isn't documented; counting from the first receive is safe either
-  way.
-- **AWS errors** back off exponentially with jitter and never hot-loop. Credential and permission errors log
-  loudly, back off longer and eventually fail liveness, so the pod restarts and re-reads its credentials. Clock
-  skew (`RequestExpired`, `RequestTimeTooSkewed`) gets a specific log hinting at NTP.
-- **Temporary failures** set the message's visibility to a backoff computed from `ApproximateReceiveCount`:
-  exponential with full jitter, capped at `BACKOFF_CAP` (default 15 min). The queue's redrive policy moves the
-  message to the DLQ after `maxReceiveCount`.
+- `ReceiveMessage` with a 20 s long poll, the `ApproximateReceiveCount` and `SentTimestamp` system attributes and
+  the `bridge_redrive_by` message attribute (§3.9). The SDK checks each body against its MD5; a mismatch fails the
+  whole receive. A message without a receipt handle is skipped and reported once per receive; a receive with no usable
+  message at all counts as a failed one and backs off.
+- Messages are processed by a bounded worker pool, `CONCURRENCY` workers (default 1). The loop receives only when
+  a worker is free. `MAX_MESSAGES` defaults to `CONCURRENCY`; a larger batch is allowed only because every held
+  receipt handle is heartbeated, including those of messages still waiting for a worker.
+- **Visibility heartbeat:** from its receipt until its handler returns, or until it's deleted or released,
+  `ChangeMessageVisibility` keeps a message hidden, regardless of shutdown, so recording results after the `.`
+  (§3.6 step 2) is never cut short. Releasing a message stops its heartbeat first and waits for the answer to any
+  extension in flight (one attempt, at most 30 s), so none can land afterwards and replace the release's backoff.
+  Deleting it stops the heartbeat without waiting: SQS refuses an extension on a deleted message. The queue's visibility timeout V
+  is read with `GetQueueAttributes`, not configured; start-up fails if it's below 10 s. Every V/3 or 30 s,
+  whichever is shorter, the message is hidden for another V; the 30 s cap keeps heartbeats well inside
+  `LIVENESS_WINDOW` (§7) whatever V is. A failed extension is retried with the equal-jitter backoff below, capped
+  at that interval, and no attempt runs past the point where V/3 of the current timeout is left. When a retry
+  can't start before then, or at once if SQS rejects the receipt handle (`ReceiptHandleIsInvalid`,
+  `MessageNotInflight` or `InvalidParameterValue`), the handler's context is cancelled, and the bridge aborts
+  before the `.` (§9 case 36) with V/3 to spare.
+- **12-hour limit:** AWS documents the visibility limit as "12 hours from when the message is first received", and
+  extending the timeout doesn't reset it. Whether a later receive of the same message starts a fresh 12 hours
+  isn't documented (§14). The bridge assumes it does, and counts from the start of the `ReceiveMessage` call that
+  returned the receipt handle, which can't be later than SQS's receive, less a 1-minute margin for clock
+  difference: counting from the message's first receive ever would leave a message retried for more than 12 hours
+  (§9 case 4) no time at all. No extension or release asks for time past the limit, which SQS would refuse; once
+  less than V/3 is left, the heartbeat stops and cancels the handler like a failed one, and the bridge releases
+  the message with the backoff below.
+- **AWS errors** on `ReceiveMessage` back off exponentially with equal jitter (between half and all of
+  min(`AWS_BACKOFF_CAP`, 1 s × 2^(k−1)) after the kth consecutive failure), so they never hot-loop. Credential,
+  permission, clock and TLS policy errors wait the whole `AWS_BACKOFF_CAP`, log loudly and eventually fail
+  liveness, so the pod restarts and re-reads its credentials. Clock skew (`RequestExpired`,
+  `RequestTimeTooSkewed`) gets a specific log hinting at NTP.
+- **Temporary failures** set the message's visibility to a backoff computed from `ApproximateReceiveCount` n:
+  exponential with full jitter, a whole number of seconds between 0 and min(`BACKOFF_CAP`, 1 s × 2^(n−1))
+  (`BACKOFF_CAP` defaults to 15 min). A missing or unusable count gets the whole range up to `BACKOFF_CAP`, so it
+  can't make a message retry fast. The queue's redrive policy moves the message to the DLQ after
+  `maxReceiveCount`.
 - A per-object (bucket, key) lock serialises SNS duplicates and any two notifications for one object.
 
 ### 3.2 Per-message pipeline
@@ -427,9 +449,13 @@ the verdict's, and under `drop` they're dropped too. Verdict counts are metrics 
 
 - **Automatic:** the source queue's redrive policy after `maxReceiveCount` temporary failures.
 - **Explicit:** for permanent failures the bridge sends the original body to the DLQ with message attributes
-  `bridge_reason`, `bridge_ses_message_id`, `bridge_failed_indices` (indices, never addresses) and
-  `bridge_redrive_by`, then deletes it from the source queue. For a remainder, `bridge_reason` is the reason of the
-  first failure. Needs `sqs:SendMessage` on the DLQ.
+  `bridge_reason`, `bridge_ses_message_id`, `bridge_failed_indices` (indices, never addresses, in ascending order
+  and comma-separated) and `bridge_redrive_by` (RFC 3339, UTC), then deletes it from the source queue. All are
+  `String` attributes; one with no value (no message ID because the body didn't parse, no indices, no redrive
+  deadline) is left out, because SQS refuses empty values. For a remainder, `bridge_reason` is the reason of the
+  first failure. Needs `sqs:SendMessage` on the DLQ. SQS limits a message's body and attributes together to
+  1 MiB, so a body within a few hundred bytes of that can't be sent; it fails like any temporary error and SQS's
+  own redrive moves it after `maxReceiveCount`.
 - A redriven message carrying `bridge_*` attributes is processed normally. Only `bridge_redrive_by` is read, for a
   warning metric once it has passed.
 - **Recovery:** fix the cause, then redrive with `StartMessageMoveTask` before `bridge_redrive_by`. The tags make
@@ -477,9 +503,13 @@ The object must outlive every retry and one redrive cycle.
 ### 3.11 Shutdown
 
 On SIGTERM the bridge stops receiving and finishes the message in flight within `SHUTDOWN_TIMEOUT` (default 25 s), then
-exits 0. If the deadline hits before `.`, it drops the LMTP connection so nothing is committed, and doesn't delete the
-SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` must be greater than `SHUTDOWN_TIMEOUT` +
-`POST_DOT_TIMEOUT` + 5 s; the examples set 60 s (Kubernetes' default of 30 s is too short).
+exits 0. Messages received in a batch but not yet started are made visible again at once; a `ReceiveMessage` in
+flight is abandoned, so any messages it would have returned stay hidden for one visibility timeout (finishing the long
+poll could take 20 s, longer than a short `SHUTDOWN_TIMEOUT`). Both still count as receives in
+`ApproximateReceiveCount`, so frequent restarts use up `maxReceiveCount` (§3.10). If the deadline hits before
+`.`, it drops the LMTP connection so nothing is committed, and doesn't delete the SQS message. After `.`, §3.6 step 2
+applies. `terminationGracePeriodSeconds` must be greater than `SHUTDOWN_TIMEOUT` + `POST_DOT_TIMEOUT` + 5 s; the
+examples set 60 s (Kubernetes' default of 30 s is too short).
 
 ## 4. Configuration and deployment contract
 
@@ -680,8 +710,11 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
 ## 7. Observability
 
 - Structured JSON logs through `log/slog`; level configurable.
-- `/healthz` (liveness) fails when no `ReceiveMessage` call (even an empty one) has succeeded for `LIVENESS_WINDOW`
-  (default 10 min), including on persistent auth errors. LMTP errors, `tls_policy` included, never fail it (§5.1).
+- `/healthz` (liveness) fails when neither a `ReceiveMessage` call (even an empty one) nor a heartbeat extension
+  has succeeded for `LIVENESS_WINDOW` (default 10 min), including on persistent auth errors. Heartbeats count
+  because the loop doesn't receive while every worker is busy: one slow 48 MiB delivery takes up to 13.8 min at
+  the default DATA deadline (§3.5), longer than the default window. A handler stuck for good still fails it,
+  since its heartbeat stops at the 12-hour limit (§3.1). LMTP errors, `tls_policy` included, never fail it (§5.1).
   `/readyz` reports that the process started with a valid config.
 - Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result (`delivered`,
   `temp_failed`, `perm_failed`, `dropped_by_policy`, and `deduped` for indices covered by dedupe, which had no LMTP
@@ -766,8 +799,11 @@ case without one. Numbers are stable: new cases are appended.
 | 50 | Virus or spam verdict `dlq` or `drop` with a `bad_recipient` index | Verdict wins for the whole message: DLQ reason `virus` or `spam`, or every index dropped |
 | 51 | Queue URL naming a region, a VPC endpoint or emulator host, or a region disagreeing with `AWS_REGION` | Region derived; `AWS_REGION` required; config error |
 | 52 | `LRU_SIZE` below 100 or below `CONCURRENCY` × `MAX_MESSAGES` | Config error |
+| 53 | Missing or unusable `ApproximateReceiveCount` | Temporary-failure backoff drawn from the whole range up to `BACKOFF_CAP` |
+| 54 | Every worker busy for longer than `LIVENESS_WINDOW` | Heartbeats keep `/healthz` passing; no receive until a worker is free |
+| 55 | Message held close to SQS's 12-hour visibility limit | Heartbeat stops before it; abort before `.`; released within the limit |
 
-Further cases, to be numbered from 53 as their tests land: verdict `drop` and `dlq`; a missing receive count; `412`
+Further cases, to be numbered from 56 as their tests land: verdict `drop` and `dlq`; `412`
 on delete; the `retain` policy; `drop` for unknown recipients; dedupe off; the LRU-loss false alarm; CLI flags; the
 metrics contract; health semantics; a log-leak storm; `config_conflict` with and without the
 hold tag; a redrive within one process lifetime reaching the DLQ again; SIZE measurement after an under-declared
@@ -878,11 +914,17 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   entry: without a domain catch-all it's unknown (the DLQ under the default policy), and with one it's delivered
   to the catch-all target rather than the listed mailbox. Canonicalising a quoted
   local part that is a valid dot-string would fix it, once a real send shows SES accepts such recipients.
-- How liveness treats a saturated worker pool. The default worst-case DATA deadline (`LMTP_DATA_TIMEOUT` +
-  `MAX_MESSAGE_BYTES` / `LMTP_MIN_DATA_RATE` = 60 s + 768 s) exceeds the default `LIVENESS_WINDOW`, so if the poll
-  loop stops calling `ReceiveMessage` while every worker is busy, one slow large delivery at `CONCURRENCY=1` would
-  fail `/healthz` and restart the pod mid-DATA. The queue package must keep the liveness signal alive while
-  workers are busy, or config must check the window against that deadline.
+- Whether SQS's 12-hour visibility limit restarts with each receive (§3.1). The bridge assumes it does. If it
+  doesn't, a message first received more than 12 hours earlier can't be extended or released with a delay: its
+  heartbeat fails, the bridge aborts before the `.`, and the message reappears after the visibility timeout, so
+  a delivery longer than V/3 keeps failing until `maxReceiveCount` sends it to the DLQ. Nothing is lost. A real
+  SQS test (receive, let it reappear after 12 hours, extend it) settles it.
+- How the bridge holds the final `.` to the shutdown deadline (invariant 5). `lmtp` bounds the write that carries
+  the `.` only by a deadline on its context, but the queue hands each message a context created before SIGTERM,
+  and a deadline can't be added to a context afterwards, so the deadline reaches the handler only as a
+  cancellation. `lmtp` checks that just before the write, so a write that starts in time can still finish late,
+  bounded only by `LMTP_COMMAND_TIMEOUT`. The `bridge` PR must close this, for example by giving `lmtp` the
+  shutdown deadline once it's known.
 - Whether dedupe also applies against an address delivered in an earlier attempt (for example after a recipient
   is added to the map and its remainder is redriven), §3.3.
 - Which characters SES's inbound SMTP endpoint accepts in `RCPT TO`: whether it supports SMTPUTF8 or passes 8-bit
