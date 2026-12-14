@@ -170,8 +170,10 @@ mailboxes:
   "postmaster@example.com": "alice@example.com"
 domains:              # optional per-domain catch-all, off by default
   # "example.net": "alice@example.com"
-unknown_recipient_policy: deliver_known   # deliver_known | dlq | drop
 ```
+
+The file (`CONFIG_FILE`) holds only these two mappings, in order; the policies below are environment variables
+(`UNKNOWN_RECIPIENT_POLICY`, `deliver_known` | `dlq` | `drop`).
 
 - **Normalisation:** the domain is compared case-insensitively. The local part is compared case-insensitively by
   default (configurable). Only ASCII letters are folded: Unicode lowercasing maps some non-ASCII letters onto ASCII
@@ -180,14 +182,14 @@ unknown_recipient_policy: deliver_known   # deliver_known | dlq | drop
   identical U-label (§14).
 - **Lookup:** an exact `mailboxes` entry first, then the recipient's domain under `domains`; anything else is
   unknown.
-- **Subaddressing:** the lookup strips `+detail` (delimiter configurable, default `+`; the local part is cut at the
-  first delimiter, a local part that starts with a delimiter has no detail, and nor has a quoted one). Delimiters
-  must be distinct characters from the non-alphanumeric atext characters ``!#$%&'*+-/=?^_`{|}~``: letters and
-  digits would cut ordinary local parts. `RCPT TO` is the mapped
-  target with the original detail re-attached when `PRESERVE_DETAIL=true` (the default), or the bare target when
-  it's false, so the server's own delimiter handling and Sieve `:detail` keep working. A recipient whose target
-  would exceed the RFC 5321 length limits with its detail re-attached is a `perm_failed` index with reason
-  `bad_recipient`: delivering to the bare target would quietly drop the detail.
+- **Subaddressing:** the lookup strips `+detail` (delimiter configurable, default `+`, `none` turns it off; the local
+  part is cut at the first delimiter, a local part that starts with a delimiter has no detail, and nor has a quoted
+  one). Delimiters must be distinct characters from the non-alphanumeric atext characters ``!#$%&'*+-/=?^_`{|}~``:
+  letters and digits would cut ordinary local parts. `RCPT TO` is the mapped target with the original detail
+  re-attached when `PRESERVE_DETAIL=true` (the default), or the bare target when it's false, so the server's own
+  delimiter handling and Sieve `:detail` keep working. A recipient whose target would exceed the RFC 5321 length
+  limits with its detail re-attached is a `perm_failed` index with reason `bad_recipient`: delivering to the bare
+  target would quietly drop the detail.
 - **Server delimiters must cover the bridge's.** With `PRESERVE_DETAIL=true`, the LMTP server decides which user a
   `RCPT TO` reaches by cutting the local part at its own delimiters (Dovecot `recipient_delimiter`). Every bridge
   delimiter must also be a server delimiter. Otherwise the detail becomes part of the user name: with bridge
@@ -466,22 +468,47 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
 
 ## 4. Configuration and deployment contract
 
-- Environment variables, plus an optional YAML file (`CONFIG_FILE`) for the mailbox map. Every setting has a
+- Environment variables, plus a YAML file (`CONFIG_FILE`) for the mailbox map (§3.3). Every optional setting has a
   documented default; `--help` prints them and `--check-config` validates and exits. `internal/config` is the
-  single source of truth, and `docs/configuration.md` will be generated from it.
-- **Required:** `SQS_QUEUE_URL`, `DLQ_URL`, `LMTP_ADDR`, the mailbox map and `S3_LIFECYCLE_DAYS`. Every permanent
-  failure goes to the DLQ, so there's no mode without one.
-- **Optional:** `AWS_REGION` (never defaulted; derived from the queue URL if unset), `CONCURRENCY`, `MAX_MESSAGES`,
-  `MAX_MESSAGE_BYTES`, `LMTP_TLS_MODE`, `LMTP_TLS_CA_FILE`, `LMTP_TLS_SERVER_NAME`, `LMTP_TLS_GROUPS`,
-  `LMTP_TLS_CERT_FILE`/`LMTP_TLS_KEY_FILE`, LMTP timeouts, `LMTP_HELO_NAME`, `COMPLETION_POLICY`,
-  `UNKNOWN_RECIPIENT_POLICY`, the verdict policies, `TRACE_HEADER`, `SUBADDRESS_DELIMITER`, `PRESERVE_DETAIL`,
-  `METRICS_ADDR`, `DEBUG_PPROF`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT`, `POST_DOT_TIMEOUT`, `BACKOFF_CAP`, `S3_BUCKET`,
-  `S3_KEY_PREFIX`. An empty `S3_KEY_PREFIX` is the same as leaving it unset: no prefix check, so the check is
-  available only for a rule with a prefix.
-- Settings this document relies on whose names are still to be decided: the quota policy (default temporary),
-  local-part case sensitivity (default insensitive), dedupe (default on), the liveness window (default 10 min),
-  the AWS-error backoff cap (about 60 s), the LRU size (default 10,000 entries) and the default of
-  `MAX_MESSAGE_BYTES` (40 MiB plus headroom).
+  single source of truth, and `docs/configuration.md` will be generated from it. Start-up reports every invalid
+  setting at once, by name, never quoting a value; the map file is cited by line (§9 case 32).
+- An empty variable is the same as an unset one, for every setting. So an empty `S3_KEY_PREFIX` means no prefix
+  check, which is available only for a rule with a prefix. Booleans are exactly `true` or `false`; durations are Go
+  durations (`30s`, `15m`).
+- **Required:** `SQS_QUEUE_URL`, `DLQ_URL`, `LMTP_ADDR`, `CONFIG_FILE` and `S3_LIFECYCLE_DAYS` (1 to 36,500).
+  Every permanent failure goes to the DLQ, so there's no mode without one. Both queue URLs must be `https`, of the
+  form `https://<host>/<12-digit account>/<name>`, for standard queues (no `.fifo`), in one account and region, and
+  distinct. A DLQ is always in its queue's account and region, so the same name there is the same queue however
+  the URLs spell the host.
+- **AWS:** `AWS_REGION` is never defaulted: unset, it comes from the queue URLs' hosts (`sqs.<region>.amazonaws.com`,
+  `.amazonaws.com.cn`, or `<region>.queue.amazonaws.com`; host case and an explicit port don't matter), and it's
+  required when neither names one (a VPC endpoint or an emulator). Every region named must agree. `S3_BUCKET`,
+  `S3_KEY_PREFIX` and `SNS_TOPIC_ARN` are the optional allowlists of §2.2.
+- **Polling and limits:** `CONCURRENCY` (default 1, at most 100), `MAX_MESSAGES` (1 to 10; default `CONCURRENCY`, at
+  most 10), `MAX_MESSAGE_BYTES` (default 48 MiB: SES's 40 MB plus headroom for its added headers; at most 2⁴⁰),
+  `LRU_SIZE` (default 10,000; 100 to 10,000,000 and at least `CONCURRENCY` × `MAX_MESSAGES`), `BACKOFF_CAP` (default
+  15 min, 1 s to 12 h), `AWS_BACKOFF_CAP` (the AWS-error backoff cap, default 1 min, 1 s to 15 min), `LIVENESS_WINDOW`
+  (default 10 min, 1 min to 24 h, and more than `AWS_BACKOFF_CAP` plus one 20 s long poll, so ordinary AWS backoff
+  never fails liveness), `SHUTDOWN_TIMEOUT` (default 25 s, 1 s to 1 h), `POST_DOT_TIMEOUT` (default 20 s, 2 s to 1 h).
+- **Policies** (the first value listed is the default): `COMPLETION_POLICY` (`delete` | `retain`),
+  `UNKNOWN_RECIPIENT_POLICY` (`deliver_known` | `dlq` | `drop`), `VIRUS_VERDICT_POLICY` (`dlq` | `deliver` | `drop`),
+  `SPAM_VERDICT_POLICY` (`deliver` | `dlq`), `QUOTA_POLICY` (`temporary` | `permanent`), `TRACE_HEADER` (default
+  `false`).
+- **Mailbox map:** `SUBADDRESS_DELIMITER` (default `+`; `none` turns subaddressing off), `PRESERVE_DETAIL` (default
+  `true`), `LOCAL_PART_CASE_SENSITIVE` (default `false`), `DEDUPE` (default `true`).
+- **LMTP:** `LMTP_TLS_MODE` (`tls` | `starttls`, default `tls`), `LMTP_TLS_CA_FILE` (default: the system roots),
+  `LMTP_TLS_SERVER_NAME` (a hostname or IP address; default: the `LMTP_ADDR` host), `LMTP_TLS_GROUPS`
+  (comma-separated, §5.1), `LMTP_TLS_CERT_FILE` and `LMTP_TLS_KEY_FILE` (together or not at all), `LMTP_HELO_NAME`
+  (default `localhost`), `LMTP_CONNECT_TIMEOUT` (10 s), `LMTP_COMMAND_TIMEOUT` (30 s), `LMTP_DATA_TIMEOUT` (60 s) and
+  `LMTP_MIN_DATA_RATE` (65,536 bytes per second, at most 2⁴⁰) for the DATA deadline (§3.5), each timeout 1 s to 1 h;
+  and `LMTP_POST_DOT_TIMEOUT` (10 s), the client's own reply timeout after the `.`, at most half of `POST_DOT_TIMEOUT`
+  so the other half is left to record the results (§3.6 step 2).
+- **Endpoints:** `METRICS_ADDR` (default `:9090`), `DEBUG_PPROF` (a loopback IP address and port; off when
+  unset), `LOG_LEVEL` (`debug` | `info` | `warn` | `error`, default `info`).
+- **Files** (`CONFIG_FILE` and the TLS files) are read once at start-up, at most 1 MiB each, through an `os.Root`
+  on the file's directory: a symbolic link may point only within that directory, which Kubernetes ConfigMap and
+  Secret mounts (links into `..data`) satisfy. The map file is YAML with no anchors, aliases, merge keys or
+  explicit tags; every key and value is a string.
 - **Credentials:** the AWS SDK default chain only. Recommended: SDK-native web identity (a projected
   service-account token and a public OIDC issuer), which runs over the bridge's PQ transport, or a static
   least-privilege key with documented rotation. `credential_process` helpers (for example IAM Roles Anywhere)
@@ -601,17 +628,17 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
 - The main module lists only runtime dependencies, so the SBOM, vulnerability scans and dependency review reflect
   what ships. Test and tool dependencies live in their own modules.
 - **Runtime dependencies (target):** `aws-sdk-go-v2` (`config`, `service/sqs`, `service/s3` and their internal
-  modules), `prometheus/client_golang`, `go.yaml.in/yaml/v3`, and `golang.org/x/net/idna` only if needed
-  **(open)**. Anything else needs the owner's approval.
+  modules), `prometheus/client_golang`, `go.yaml.in/yaml/v4` (owner-approved 2026-12-14), and
+  `golang.org/x/net/idna` only if needed **(open)**. Anything else needs the owner's approval.
 - AWS errors are classified with `smithy.APIError.ErrorCode()` plus the HTTP status, never typed errors alone
   (`GetObjectTagging` returns an untyped `NoSuchKey`).
 
 ## 7. Observability
 
 - Structured JSON logs through `log/slog`; level configurable.
-- `/healthz` (liveness) fails when no `ReceiveMessage` call (even an empty one) has succeeded for N minutes (default
-  10), including on persistent auth errors. LMTP errors, `tls_policy` included, never fail it (§5.1). `/readyz`
-  reports that the process started with a valid config.
+- `/healthz` (liveness) fails when no `ReceiveMessage` call (even an empty one) has succeeded for `LIVENESS_WINDOW`
+  (default 10 min), including on persistent auth errors. LMTP errors, `tls_policy` included, never fail it (§5.1).
+  `/readyz` reports that the process started with a valid config.
 - Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result (`delivered`,
   `temp_failed`, `perm_failed`, `dropped_by_policy`, and `deduped` for indices covered by dedupe, which had no LMTP
   delivery of their own); DLQ sends by reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS
@@ -649,7 +676,7 @@ case without one. Numbers are stable: new cases are appended.
 | 5 | 4xx for one recipient, 250 for another | Tag the 250; retry only the 4xx |
 | 6 | 5xx for one recipient | Tag the others; DLQ remainder `rcpt_rejected` |
 | 7 | Every recipient unknown to the map | DLQ `unknown_recipient` |
-| 8 | Mixed known and unknown recipients | Per `unknown_recipient_policy` |
+| 8 | Mixed known and unknown recipients | Per `UNKNOWN_RECIPIENT_POLICY` |
 | 9 | Recipient with `+detail` | Lookup strips it; `RCPT TO` keeps it (configurable) |
 | 10 | Mixed-case recipient or domain | Case-insensitive match |
 | 11 | Non-ASCII address (local part or domain), server without SMTPUTF8 | That recipient permanent (a non-ASCII sender: every recipient) → DLQ `smtputf8_unsupported` |
@@ -692,13 +719,15 @@ case without one. Numbers are stable: new cases are appended.
 | 48 | `objectKey` that doesn't end with `mail.messageId`, or disagrees with `objectKeyPrefix` | DLQ `bad_notification` |
 | 49 | Recipient that only fails the recipient checks (`a..b@`, over-long, literal, no `@`, private-use, unassigned or noncharacter code point) next to valid ones | Valid ones delivered; DLQ remainder `bad_recipient` for that index |
 | 50 | Virus or spam verdict `dlq` or `drop` with a `bad_recipient` index | Verdict wins for the whole message: DLQ reason `virus` or `spam`, or every index dropped |
+| 51 | Queue URL naming a region, a VPC endpoint or emulator host, or a region disagreeing with `AWS_REGION` | Region derived; `AWS_REGION` required; config error |
+| 52 | `LRU_SIZE` below 100 or below `CONCURRENCY` × `MAX_MESSAGES` | Config error |
 
-Further cases, to be numbered from 51 as their tests land: verdict `drop` and `dlq`; a missing receive count; `412`
-on delete; the `retain` policy; `drop` for unknown recipients; dedupe off; the LRU-loss false alarm; CLI flags;
-region parsing; the metrics contract; health semantics; a log-leak storm; `config_conflict` with and without the
+Further cases, to be numbered from 53 as their tests land: verdict `drop` and `dlq`; a missing receive count; `412`
+on delete; the `retain` policy; `drop` for unknown recipients; dedupe off; the LRU-loss false alarm; CLI flags; the
+metrics contract; health semantics; a log-leak storm; `config_conflict` with and without the
 hold tag; a redrive within one process lifetime reaching the DLQ again; SIZE measurement after an under-declared
 size; DLQ retention below H + 2 days (fail) or below 14 days (warn); `S3_LIFECYCLE_DAYS` below DLQ retention + 2
-days (fail); a redrive target that isn't `DLQ_URL` (fail); an LRU size below its minimum (fail); the LRU eviction
+days (fail); a redrive target that isn't `DLQ_URL` (fail); the LRU eviction
 metrics; the `deduped` delivery result; a target too long for the recipient's detail; and a recipient the tag marks
 delivered that now fails the recipient checks (a build with older Unicode tables), which stays delivered, so a
 message of only such recipients completes.
@@ -802,6 +831,11 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   entry: without a domain catch-all it's unknown (the DLQ under the default policy), and with one it's delivered
   to the catch-all target rather than the listed mailbox. Canonicalising a quoted
   local part that is a valid dot-string would fix it, once a real send shows SES accepts such recipients.
+- How liveness treats a saturated worker pool. The default worst-case DATA deadline (`LMTP_DATA_TIMEOUT` +
+  `MAX_MESSAGE_BYTES` / `LMTP_MIN_DATA_RATE` = 60 s + 768 s) exceeds the default `LIVENESS_WINDOW`, so if the poll
+  loop stops calling `ReceiveMessage` while every worker is busy, one slow large delivery at `CONCURRENCY=1` would
+  fail `/healthz` and restart the pod mid-DATA. The queue package must keep the liveness signal alive while
+  workers are busy, or config must check the window against that deadline.
 - Whether dedupe also applies against an address delivered in an earlier attempt (for example after a recipient
   is added to the map and its remainder is redriven), §3.3.
 - Which characters SES's inbound SMTP endpoint accepts in `RCPT TO`: whether it supports SMTPUTF8 or passes 8-bit

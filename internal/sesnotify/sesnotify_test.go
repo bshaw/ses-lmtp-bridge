@@ -763,6 +763,30 @@ func TestValidKeyPrefix(t *testing.T) {
 	}
 }
 
+func TestValidBucketAndTopic(t *testing.T) {
+	t.Parallel()
+	for _, b := range []string{"abc", "Legacy_Bucket.1", strings.Repeat("b", maxBucketLen)} {
+		if !ValidBucket(b) {
+			t.Errorf("bucket %q rejected", b)
+		}
+	}
+	for _, b := range []string{"", "ab", "a/b", "a b", strings.Repeat("b", maxBucketLen+1)} {
+		if ValidBucket(b) {
+			t.Errorf("bucket %q accepted", b)
+		}
+	}
+	for _, a := range []string{"arn:aws:sns:eu-west-1:123456789012:t", strings.Repeat("a", maxTopicARNLen)} {
+		if !ValidTopicARN(a) {
+			t.Errorf("topic %q rejected", a)
+		}
+	}
+	for _, a := range []string{"", "a b", "a\x7f", strings.Repeat("a", maxTopicARNLen+1)} {
+		if ValidTopicARN(a) {
+			t.Errorf("topic %q accepted", a)
+		}
+	}
+}
+
 // A configured prefix with invalid UTF-8 never yields a key.
 func TestParseInvalidUTF8Prefix(t *testing.T) {
 	t.Parallel()

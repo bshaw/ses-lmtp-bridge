@@ -350,7 +350,7 @@ func checkAction(a action, f Filter) *Error {
 	if !validBucket(a.BucketName) {
 		return bad("invalid bucketName")
 	}
-	if len(a.TopicARN) > maxTopicARNLen || !printableASCII(a.TopicARN) {
+	if !ValidTopicARN(a.TopicARN) {
 		return bad("invalid topicArn")
 	}
 	if f.Bucket != "" && a.BucketName != f.Bucket {
@@ -478,6 +478,13 @@ func printableASCII(s string) bool {
 	}
 	return true
 }
+
+// ValidBucket reports whether s passes the bucket-name check notifications get (design §2.2), for S3_BUCKET.
+func ValidBucket(s string) bool { return validBucket(s) }
+
+// ValidTopicARN reports whether s passes the topic-ARN check notifications get (design §2.2), for the expected
+// topic ARN.
+func ValidTopicARN(s string) bool { return s != "" && len(s) <= maxTopicARNLen && printableASCII(s) }
 
 // ValidKeyPrefix reports whether p can prefix an object key: the key rules of design §2.2, with room left for a
 // message ID. The empty prefix is valid.
