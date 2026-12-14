@@ -50,7 +50,15 @@ func handleOne(t *testing.T, q *queue.Queue, h queue.Handler) {
 			h(hctx, m)
 		})
 	}()
-	<-done
+	// A queue that never hands over a message fails the test, rather than polling and backing off until the
+	// test binary's timeout. The bound is past the 12-hour hold limit; inside a synctest bubble it is fake time.
+	select {
+	case <-done:
+	case <-time.After(48 * time.Hour):
+		cancel()
+		<-done
+		t.Fatal("Run didn't finish handling a message within 48 hours")
+	}
 }
 
 func TestDelete(t *testing.T) {
@@ -276,7 +284,8 @@ func TestReceiveRequest(t *testing.T) {
 }
 
 // TestReceiveErrors checks the poll loop's backoff (design §3.1): it reports each failure, never retries at
-// once, waits the whole cap after credential, clock or TLS policy errors, and stops counting at a success.
+// once, waits the whole cap after credential or TLS policy errors and after a second clock skew error in a
+// row (the first gets the SDK's corrected offset a quick retry), and stops counting at a success.
 func TestReceiveErrors(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -296,8 +305,8 @@ func TestReceiveErrors(t *testing.T) {
 		},
 		{
 			"clock skew", apiError("RequestExpired"),
-			[]time.Duration{time.Minute, time.Minute, time.Minute},
-			[]time.Duration{time.Minute, time.Minute, time.Minute},
+			[]time.Duration{500 * time.Millisecond, time.Minute, time.Minute},
+			[]time.Duration{time.Second, time.Minute, time.Minute},
 		},
 		{
 			"TLS policy", fmt.Errorf("dial: %w", awsclient.ErrPlaintext),

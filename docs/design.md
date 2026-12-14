@@ -126,10 +126,13 @@ through a limit of 1 MiB, the SQS maximum.
 
 ### 3.1 Poll loop
 
-- `ReceiveMessage` with a 20 s long poll, the `ApproximateReceiveCount` and `SentTimestamp` system attributes and
-  the `bridge_redrive_by` message attribute (§3.9). The SDK checks each body against its MD5; a mismatch fails the
-  whole receive. A message without a receipt handle is skipped and reported once per receive; a receive with no usable
-  message at all counts as a failed one and backs off.
+- `ReceiveMessage` with a long poll of 20 s, or V/3 in whole seconds when that's shorter (V is the visibility
+  timeout, below), the `ApproximateReceiveCount` and `SentTimestamp` system attributes and the `bridge_redrive_by`
+  message attribute (§3.9). The heartbeat counts from the start of the call, so a message that arrives late in a
+  longer poll could leave its first extension no time to retry, and abort a healthy delivery. For the same reason the
+  SDK doesn't retry a failed receive; the loop backs off instead. The SDK checks each body against its MD5; a
+  mismatch fails the whole receive. A message without a receipt handle is skipped and reported once per receive; a
+  receive with no usable message at all counts as a failed one and backs off.
 - Messages are processed by a bounded worker pool, `CONCURRENCY` workers (default 1). The loop receives only when
   a worker is free. `MAX_MESSAGES` defaults to `CONCURRENCY`; a larger batch is allowed only because every held
   receipt handle is heartbeated, including those of messages still waiting for a worker.
@@ -157,7 +160,8 @@ through a limit of 1 MiB, the SQS maximum.
   min(`AWS_BACKOFF_CAP`, 1 s × 2^(k−1)) after the kth consecutive failure), so they never hot-loop. Credential,
   permission, clock and TLS policy errors wait the whole `AWS_BACKOFF_CAP`, log loudly and eventually fail
   liveness, so the pod restarts and re-reads its credentials. Clock skew (`RequestExpired`,
-  `RequestTimeTooSkewed`) gets a specific log hinting at NTP.
+  `RequestTimeTooSkewed`) gets a specific log hinting at NTP. Its first failure in a row waits only the usual
+  backoff: the receive made one attempt, and the SDK has already corrected the client's clock offset for the next.
 - **Temporary failures** set the message's visibility to a backoff computed from `ApproximateReceiveCount` n:
   exponential with full jitter, a whole number of seconds between 0 and min(`BACKOFF_CAP`, 1 s × 2^(n−1))
   (`BACKOFF_CAP` defaults to 15 min). A missing or unusable count gets the whole range up to `BACKOFF_CAP`, so it
@@ -598,8 +602,9 @@ examples set 60 s (Kubernetes' default of 30 s is too short).
   no opt-out. Allowed groups: `X25519MLKEM768` (default), `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. Any other
   value in `LMTP_TLS_GROUPS` is a config error.
 - AWS clients (SQS, S3, STS and the SDK credential providers) use one custom HTTP transport configuration (the
-  SDK may use copies of it, which keep it), built so the SDK keeps its retries and timeouts. It offers only
-  `X25519MLKEM768`: a probe on 2026-12-10 with Go 1.27 `crypto/tls` offering only that group completed handshakes
+  SDK may use copies of it, which keep it), built so the SDK keeps its retries (except on `ReceiveMessage`, §3.1)
+  and timeouts. It offers only `X25519MLKEM768`: a probe on 2026-12-10 with Go 1.27 `crypto/tls` offering only
+  that group completed handshakes
   with SQS, S3 and STS endpoints in two regions, each negotiating it. Container credentials (ECS, EKS Pod Identity) are given the same client explicitly, because the
   SDK would otherwise build its own. The transport refuses plain HTTP before connecting, except to the link-local
   credential endpoints named by IP address (`169.254.169.254`, `fd00:ec2::254`, `169.254.170.2`,

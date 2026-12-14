@@ -91,7 +91,7 @@ func TestSDK(t *testing.T) {
 		`GetQueueAttributes {"AttributeNames":["VisibilityTimeout"],"QueueUrl":"https://sqs.eu-west-1.amazonaws.com/123456789012/in"}`,
 		`ReceiveMessage {"MaxNumberOfMessages":10,"MessageAttributeNames":["bridge_redrive_by"],` +
 			`"MessageSystemAttributeNames":["ApproximateReceiveCount","SentTimestamp"],` +
-			`"QueueUrl":"https://sqs.eu-west-1.amazonaws.com/123456789012/in","WaitTimeSeconds":20}`,
+			`"QueueUrl":"https://sqs.eu-west-1.amazonaws.com/123456789012/in","WaitTimeSeconds":10}`,
 		`ChangeMessageVisibility {"QueueUrl":"https://sqs.eu-west-1.amazonaws.com/123456789012/in","ReceiptHandle":"h1","VisibilityTimeout":30}`,
 		`SendMessage {"MessageAttributes":{"bridge_failed_indices":{"DataType":"String","StringValue":"2"},` +
 			`"bridge_reason":{"DataType":"String","StringValue":"bad_recipient"}},"MessageBody":` + strconvQuote(sdkBody) +
@@ -167,9 +167,44 @@ func TestSDKBodyChecksum(t *testing.T) {
 	}
 }
 
+// TestSDKReceiveOneAttempt checks design §3.1: ReceiveMessage makes one attempt even on a client that
+// retries, so a failed poll and a retry can't use up the time before a late arrival's first extension.
+func TestSDKReceiveOneAttempt(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	receives := 0
+	q := sdkQueueWith(t, 1, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		if r.Header.Get("X-Amz-Target") == "AmazonSQS.GetQueueAttributes" {
+			_, _ = io.WriteString(w, `{"Attributes":{"VisibilityTimeout":"30"}}`)
+			return
+		}
+		mu.Lock()
+		receives++
+		mu.Unlock()
+		w.Header().Set("X-Amzn-Query-Error", "InternalError;Receiver")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"__type":"com.amazonaws.sqs#InternalError","message":"m"}`)
+	}, func(o *sqs.Options) { o.RetryMaxAttempts = 3 })
+	if msgs, err := q.receive(t.Context()); err == nil {
+		t.Errorf("receive = %+v; want a server error", msgs)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if receives != 1 {
+		t.Errorf("%d ReceiveMessage requests; want 1", receives)
+	}
+}
+
 // sdkQueue opens a queue with a batch size of batch on the real SDK client, talking to a local TLS endpoint
 // served by h.
 func sdkQueue(t *testing.T, batch int, h http.HandlerFunc) *Queue {
+	t.Helper()
+	return sdkQueueWith(t, batch, h, func(o *sqs.Options) { o.RetryMaxAttempts = 1 })
+}
+
+// sdkQueueWith is sdkQueue with the SDK client's options edited by edit.
+func sdkQueueWith(t *testing.T, batch int, h http.HandlerFunc, edit func(*sqs.Options)) *Queue {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(h)
 	srv.StartTLS()
@@ -178,9 +213,8 @@ func sdkQueue(t *testing.T, batch int, h http.HandlerFunc) *Queue {
 	roots.AddCert(srv.Certificate())
 	client := sqs.New(sqs.Options{
 		Region: "eu-west-1", BaseEndpoint: aws.String(srv.URL), HTTPClient: awsclient.HTTPClient(roots),
-		Credentials:      credentials.NewStaticCredentialsProvider("test-key-id", "test-secret", ""),
-		RetryMaxAttempts: 1,
-	})
+		Credentials: credentials.NewStaticCredentialsProvider("test-key-id", "test-secret", ""),
+	}, edit)
 	q, err := Open(t.Context(), client, Options{
 		QueueURL: "https://sqs.eu-west-1.amazonaws.com/123456789012/in", DLQURL: "https://sqs.eu-west-1.amazonaws.com/123456789012/dlq",
 		Concurrency: 1, MaxMessages: batch, BackoffCap: time.Minute, AWSBackoffCap: time.Minute,

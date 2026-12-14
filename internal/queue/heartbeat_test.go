@@ -5,6 +5,7 @@ package queue_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -272,6 +273,82 @@ func TestHeartbeatSlowReceive(t *testing.T) {
 			}
 		})
 	})
+}
+
+// arrives returns a receive that long-polls for the WaitTimeSeconds each call asks for, and returns m, d after
+// it's made, from the poll open then (the next one, at a poll's end), as SQS does with a message sent to an
+// idle queue. The reply carrying m reaches the bridge l later, as over a real network, so that receive can
+// take longer than its poll.
+func arrives(f *fakeAPI, d, l time.Duration, m types.Message) func(context.Context, int) ([]types.Message, error) {
+	at := time.Now().Add(d)
+	sent := false
+	return func(ctx context.Context, n int) ([]types.Message, error) {
+		f.mu.Lock()
+		wait := time.Duration(f.receives[n].WaitTimeSeconds) * time.Second
+		f.mu.Unlock()
+		var batch []types.Message
+		if left := time.Until(at); !sent && left < wait {
+			wait, batch, sent = max(left, 0)+l, []types.Message{m}, true
+		}
+		select {
+		case <-time.After(wait):
+			return batch, nil
+		case <-ctx.Done():
+			return nil, fmt.Errorf("long poll: %w", ctx.Err())
+		}
+	}
+}
+
+// TestHeartbeatLateArrival checks design §3.1: the long poll waits at most V/3 in whole seconds, and at most
+// 20 s, so a message that arrives late in a poll still leaves the first extension about a third of the
+// timeout. With a fixed 20 s poll, the cases with latency were given up on as lost before any extension.
+func TestHeartbeatLateArrival(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		v, arrival, latency time.Duration
+		wait                int32
+	}{
+		{queue.MinVisibility, 7 * time.Second, 0, 3},
+		{queue.MinVisibility, 6*time.Second - 100*time.Millisecond, 0, 3}, // the end of the second poll
+		{queue.MinVisibility, 6*time.Second - 100*time.Millisecond, 900 * time.Millisecond, 3},
+		{30 * time.Second, 20 * time.Second, 0, 10},
+		{30 * time.Second, 20*time.Second - 100*time.Millisecond, 0, 10},
+		{30 * time.Second, 20*time.Second - 100*time.Millisecond, 200 * time.Millisecond, 10},
+		// V/3 isn't whole: truncated, not rounded.
+		{11 * time.Second, 9*time.Second - 100*time.Millisecond, 0, 3},
+		{59 * time.Second, 38 * time.Second, 0, 19},
+		// The 20 s cap, the SQS maximum.
+		{time.Minute, 20*time.Second - 100*time.Millisecond, 0, 20},
+		{61 * time.Second, 20*time.Second - 100*time.Millisecond, 0, 20},
+		{2 * time.Minute, 20*time.Second - 100*time.Millisecond, 0, 20},
+		{12 * time.Hour, 20*time.Second - 100*time.Millisecond, 0, 20},
+	} {
+		t.Run(fmt.Sprintf("V=%v/arrival=%v/latency=%v", tc.v, tc.arrival, tc.latency), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeAPI{}
+				f.receive = arrives(f, tc.arrival, tc.latency, msg("h1", 1))
+				q := open(t, f, tc.v, nil)
+				start := time.Now()
+				hold(t, q, time.Minute, nil)
+				for i, in := range f.receives {
+					if in.WaitTimeSeconds != tc.wait {
+						t.Errorf("receive %d: WaitTimeSeconds = %d; want %d", i, in.WaitTimeSeconds, tc.wait)
+					}
+				}
+				// The receive that returned h1 started at the last poll boundary before its arrival. The first
+				// extension is due min(V/3, 30 s) after that, or at once if the reply came later.
+				wait := time.Duration(tc.wait) * time.Second
+				first := start.Add(tc.arrival.Truncate(wait) + min(tc.v/3, 30*time.Second))
+				if reply := start.Add(tc.arrival + tc.latency); reply.After(first) {
+					first = reply
+				}
+				if c := f.changesFor("h1"); len(c) == 0 || !c[0].at.Equal(first) {
+					t.Errorf("extensions %+v from %v; want the first at %v", c, start, first)
+				}
+			})
+		})
+	}
 }
 
 // TestHeartbeatHungCall checks that an extension SQS never answers is given up on in time: the handler is

@@ -48,7 +48,8 @@ type API interface {
 var _ API = (*sqs.Client)(nil)
 
 const (
-	// longPoll is ReceiveMessage's wait time, the SQS maximum.
+	// longPoll is the longest ReceiveMessage wait, the SQS maximum. The wait is cut to V/3 when that's
+	// shorter, so a message arriving late in a poll still leaves its first extension the usual V/3 to retry.
 	longPoll = 20 * time.Second
 	// MinVisibility is the shortest queue visibility timeout Open accepts: the heartbeat runs every third
 	// of it, and anything shorter leaves no time to retry a failed extension.
@@ -118,6 +119,7 @@ type Queue struct {
 	opts       Options
 	visibility time.Duration
 	batch      int32        // MaxMessages
+	wait       int32        // ReceiveMessage's WaitTimeSeconds: min(longPoll, V/3)
 	alive      atomic.Int64 // UnixNano of the last successful receive or heartbeat
 }
 
@@ -140,7 +142,10 @@ func Open(ctx context.Context, api API, opts Options) (*Queue, error) {
 	if err != nil || v < MinVisibility || v > maxHold {
 		return nil, ErrVisibility
 	}
-	q := &Queue{api: api, opts: opts, visibility: v, batch: int32(opts.MaxMessages)}
+	q := &Queue{
+		api: api, opts: opts, visibility: v, batch: int32(opts.MaxMessages),
+		wait: int32(min(longPoll, v/3) / time.Second),
+	}
 	q.markAlive(time.Now())
 	return q, nil
 }
@@ -214,7 +219,9 @@ func (m Message) LogValue() slog.Value { return slog.StringValue(m.String()) }
 
 // Delete stops the heartbeat, then deletes the message from the source queue. It doesn't wait for an
 // extension in flight: one that lands afterwards is refused by SQS, and the heartbeat, already stopped, doesn't
-// report it.
+// report it. If the delete fails, the heartbeat stays stopped and the handler's context isn't cancelled: the
+// message reappears once its current visibility timeout ends, or that of an extension in flight, and its
+// redelivery is handled by the idempotency rules of design §3.4.
 func (m *Message) Delete(ctx context.Context) error {
 	m.cancelHeartbeat()
 	_, err := m.q.api.DeleteMessage(ctx, &sqs.DeleteMessageInput{QueueUrl: &m.q.opts.QueueURL, ReceiptHandle: &m.handle})

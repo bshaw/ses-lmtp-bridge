@@ -69,6 +69,9 @@ func (f *fakeAPI) ReceiveMessage(
 	n := f.received
 	f.received++
 	f.mu.Unlock()
+	if in.WaitTimeSeconds < 0 || in.WaitTimeSeconds > 20 {
+		return nil, apiError("InvalidParameterValue") // as SQS answers a wait outside 0 to 20 s
+	}
 	if f.receive == nil {
 		return longPoll(ctx)
 	}

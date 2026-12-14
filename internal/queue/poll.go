@@ -122,10 +122,15 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 // receiveDelay is the wait after the failures-th consecutive failed receive (design §3.1). Credential,
 // permission, clock and TLS policy failures don't fix themselves quickly, so they wait the whole cap, and
-// /healthz eventually fails (design §7).
+// /healthz eventually fails (design §7). A first clock skew failure waits only the usual backoff: receives
+// make one attempt (oneAttempt), and the SDK has corrected the client's clock offset for the next one.
 func (q *Queue) receiveDelay(failures int, err error) time.Duration {
 	switch awsclient.Classify(err) {
-	case awsclient.ClassAuth, awsclient.ClassClockSkew, awsclient.ClassTLSPolicy:
+	case awsclient.ClassClockSkew:
+		if failures > 1 {
+			return q.opts.AWSBackoffCap
+		}
+	case awsclient.ClassAuth, awsclient.ClassTLSPolicy:
 		return q.opts.AWSBackoffCap
 	case awsclient.ClassOther, awsclient.ClassCanceled, awsclient.ClassThrottle, awsclient.ClassServer,
 		awsclient.ClassClient, awsclient.ClassNetwork:
@@ -133,18 +138,23 @@ func (q *Queue) receiveDelay(failures int, err error) time.Duration {
 	return awsDelay(failures, q.opts.AWSBackoffCap)
 }
 
+// oneAttempt turns off the SDK's retries for ReceiveMessage. The heartbeat counts from the start of the call,
+// so a retry after a failed poll could leave a message arriving late in the second poll no time for its first
+// extension (design §3.1). Run backs off after a failed receive instead.
+func oneAttempt(o *sqs.Options) { o.RetryMaxAttempts = 1 }
+
 func (q *Queue) receive(ctx context.Context) ([]*Message, error) {
 	start := time.Now()
 	out, err := q.api.ReceiveMessage(ctx, &sqs.ReceiveMessageInput{
 		QueueUrl:            &q.opts.QueueURL,
 		MaxNumberOfMessages: q.batch,
-		WaitTimeSeconds:     int32(longPoll / time.Second),
+		WaitTimeSeconds:     q.wait,
 		MessageSystemAttributeNames: []types.MessageSystemAttributeName{
 			types.MessageSystemAttributeNameApproximateReceiveCount,
 			types.MessageSystemAttributeNameSentTimestamp,
 		},
 		MessageAttributeNames: []string{AttrRedriveBy},
-	})
+	}, oneAttempt)
 	if err != nil {
 		return nil, fmt.Errorf("queue: ReceiveMessage: %w", err)
 	}
