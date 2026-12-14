@@ -49,7 +49,12 @@ linters:
         # that imports the dependency.
         all:
           list-mode: strict
-          files: ["$all", "!**/internal/config/*.go"]
+          files:
+            - $all
+            - "!**/internal/config/*.go"
+            - "!**/internal/awsclient/*.go"
+            - "!**/internal/objstore/*.go"
+            - "!**/internal/queue/*.go"
           allow:
             - $gostd
             # Exact module path and its packages: a bare prefix would also allow ses-lmtp-bridge-*.
@@ -64,6 +69,17 @@ linters:
             - github.com/bshaw/ses-lmtp-bridge$
             - github.com/bshaw/ses-lmtp-bridge/
             - go.yaml.in/yaml/v4$
+        # The AWS SDK (design §6), only in the packages that talk to AWS.
+        aws:
+          list-mode: strict
+          files: ["**/internal/awsclient/*.go", "**/internal/objstore/*.go", "**/internal/queue/*.go"]
+          allow:
+            - $gostd
+            - github.com/bshaw/ses-lmtp-bridge$
+            - github.com/bshaw/ses-lmtp-bridge/
+            - github.com/aws/aws-sdk-go-v2/
+            - github.com/aws/smithy-go$
+            - github.com/aws/smithy-go/
 
     exhaustive:
       default-signifies-exhaustive: false
