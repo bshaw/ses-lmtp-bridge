@@ -511,12 +511,20 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
   explicit tags; every key and value is a string.
 - **Credentials:** the AWS SDK default chain only. Recommended: SDK-native web identity (a projected
   service-account token and a public OIDC issuer), which runs over the bridge's PQ transport, or a static
-  least-privilege key with documented rotation. `credential_process` helpers (for example IAM Roles Anywhere)
-  aren't recommended: they can't run in the image and wouldn't be PQ-only.
+  least-privilege key with documented rotation. Start-up refuses credentials that come from `credential_process`
+  (for example the IAM Roles Anywhere helper: its own network traffic isn't PQ-only, invariant 6) or from SSO
+  and `aws login` sessions (they rewrite token caches under `~/.aws`, invariant 7), directly or as the source
+  of an assumed role. `AWS_CA_BUNDLE` is unsupported (§5.1). An AWS configuration that the SDK can't load is a
+  start-up error with a fixed message: the SDK's own error can quote environment and file values.
 - **Minimum IAM:**
   - source queue: `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`,
     `sqs:GetQueueAttributes`;
   - DLQ: `sqs:SendMessage`, `sqs:GetQueueAttributes`;
+  - `arn:aws:s3:::<bucket>`: `s3:ListBucket`, without an `s3:prefix` condition. Without it, S3 answers a missing
+    object with `403 AccessDenied` instead of `404 NoSuchKey`, so `object_missing` (§3.4, §9 row 17) would look
+    like a permission error. Whether a prefix condition still allows the 404 is unverified (a `GetObject` has no
+    `prefix` parameter to match), so the grant is unconditioned; it lets the bridge list keys, which are SES
+    message IDs, in a bucket it can already read;
   - `arn:aws:s3:::<bucket>/<prefix>*`: `s3:GetObject` (covers `HeadObject`), `s3:GetObjectTagging`,
     `s3:PutObjectTagging`, and `s3:DeleteObject` under the `delete` policy only;
   - `kms:Decrypt` on the bucket's key only (with a `kms:ViaService` condition) for SSE-KMS, plus the KMS
@@ -541,10 +549,16 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
 - Every connection the bridge makes, to AWS and to LMTP, is **TLS 1.3 with ML-KEM hybrid key exchange only**, with
   no opt-out. Allowed groups: `X25519MLKEM768` (default), `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. Any other
   value in `LMTP_TLS_GROUPS` is a config error.
-- AWS clients (SQS, S3, STS and the SDK credential providers) use one custom HTTP transport with those groups, built
-  so the SDK keeps its retries and timeouts. A probe on 2026-12-10 with Go 1.27 `crypto/tls`
-  offering only `X25519MLKEM768` completed handshakes with SQS, S3 and STS endpoints in two regions, each
-  negotiating `X25519MLKEM768`.
+- AWS clients (SQS, S3, STS and the SDK credential providers) use one custom HTTP transport configuration (the
+  SDK may use copies of it, which keep it), built so the SDK keeps its retries and timeouts. It offers only
+  `X25519MLKEM768`: a probe on 2026-12-10 with Go 1.27 `crypto/tls` offering only that group completed handshakes
+  with SQS, S3 and STS endpoints in two regions, each negotiating it. Container credentials (ECS, EKS Pod Identity) are given the same client explicitly, because the
+  SDK would otherwise build its own. The transport refuses plain HTTP before connecting, except to the link-local
+  credential endpoints named by IP address (`169.254.169.254`, `fd00:ec2::254`, `169.254.170.2`,
+  `169.254.170.23`, `fd00:ec2::23`), so an `http://` endpoint override or IMDS endpoint is a `tls_policy` error.
+  Those plain-HTTP credential requests never go through a proxy, so the credentials never leave the link.
+  `AWS_CA_BUNDLE` and the shared-config `ca_bundle` are rejected at start-up: the SDK would apply them to some
+  clients and not others. A private CA goes in `SSL_CERT_FILE`, which every client honours.
 - The negotiated group is exported as a metric label, and the bridge **fails closed** if a non-PQ group is ever
   negotiated. A server or proxy without ML-KEM gets a `tls_policy` error. On the SQS or credential
   path this stops polling, so `/healthz` eventually fails. On S3 and on the LMTP side it doesn't, because polling
@@ -554,7 +568,14 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
   even in tests; AWS certificate verification is always on too. Certificates stay classical; only the key exchange must
   be PQ to defeat harvest-now-decrypt-later. An optional client certificate is supported, but Dovecot doesn't enforce
   client certificates for LMTP, so network policy is the access control.
-- `HTTPS_PROXY` CONNECT tunnels work (TLS stays end to end); TLS-intercepting proxies are unsupported.
+- `HTTPS_PROXY` CONNECT tunnels work (TLS stays end to end); TLS-intercepting proxies are unsupported. An
+  `https://` proxy is held to the same TLS policy as AWS. With an `http://` proxy, the CONNECT request (the AWS
+  host name) and any proxy credentials cross the network in clear; AWS traffic stays inside TLS. Whether to
+  refuse `http://` proxies is **(open)**.
+- A peer that doesn't speak TLS at all, or sends a `handshake_failure`, `protocol_version` or
+  `insufficient_security` alert (directly, or from an `https://` proxy), is `tls_policy`. A legacy peer that
+  answers with a TLS 1.2 ServerHello, or picks a group that wasn't offered, still fails closed, but crypto/tls
+  reports it only in error text, so it's classed as a network error.
 - **Exceptions** (also stated in the README): the link-local AWS credential endpoints (instance metadata and
   container credentials, plain HTTP by design), the bridge's own `/metrics` and `/healthz`, and build and
   distribution infrastructure (GitHub and GHCR don't offer ML-KEM). Image signatures (Sigstore) and commit
@@ -574,7 +595,9 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
   all return a redacted form such as `[address]`; only `lmtp` sees the raw value (through `Wire()`). `mailbox` matches
   through opaque lookup keys and a same-address check, and `progress` gets h8 from `sesnotify`, which computes it
   over the raw strings with a digest function in `address` and exposes only the hash, behind a func so `fmt` can't
-  print it. There is no other raw accessor. The
+  print it. There is no other raw accessor. AWS SDK errors can carry request URLs (bucket and object key),
+  server message text that names ARNs, and response snippets, so callers log only the error class, AWS error
+  code, HTTP status and request ID, never the error itself; the SDK's own logger is switched off. The
   reply parser drops text. A lint rule bans `fmt.Print*`, the `log` package and direct `slog` calls outside
   `internal/obs`.
 - The **canary test** runs the whole pipeline with distinctive addresses, subject and body, on every error path and
@@ -617,7 +640,8 @@ internal/lmtp/         LMTP client, capabilities, streaming CRLF and dot-stuffin
 internal/progress/     tag codec (bitmap, h8, state, hold) and merge-preserving writes
 internal/objstore/     S3 get (streamed), tagging, conditional delete, encryption detection, error classes
 internal/queue/        SQS poll loop, visibility heartbeat, backoff, DLQ sender
-internal/awsclient/    SDK config, PQ-only transport, region from queue URL, error classification
+internal/awsclient/    SDK config, PQ-only transport, error classification (the region comes from config)
+internal/pqtls/        the PQ TLS policy: groups, client TLS config, handshake check, policy-alert detection
 internal/bridge/       the per-message state machine; the only place ack ordering lives
 internal/obs/          JSON slog handler, metrics registry, HTTP endpoints
 internal/testutil/lmtpfake/   scripted in-process LMTP server (tests only)
@@ -627,9 +651,11 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
 - `internal/bridge`, `internal/progress` and `internal/mailbox` are owner-reviewed (CODEOWNERS).
 - The main module lists only runtime dependencies, so the SBOM, vulnerability scans and dependency review reflect
   what ships. Test and tool dependencies live in their own modules.
-- **Runtime dependencies (target):** `aws-sdk-go-v2` (`config`, `service/sqs`, `service/s3` and their internal
-  modules), `prometheus/client_golang`, `go.yaml.in/yaml/v4` (owner-approved 2026-12-14), and
-  `golang.org/x/net/idna` only if needed **(open)**. Anything else needs the owner's approval.
+- **Runtime dependencies (target):** `aws-sdk-go-v2` (`config`, `credentials`, `service/sqs`, `service/s3` and their
+  internal modules) and `smithy-go` (owner-approved 2026-12-14, imported only by `awsclient`, `objstore` and
+  `queue`), `go.yaml.in/yaml/v4` (owner-approved 2026-12-14), and `golang.org/x/net/idna` only if needed
+  **(open)**. Anything else needs the owner's approval. `obs` writes the Prometheus text format itself, without
+  `prometheus/client_golang` (owner decision 2026-12-14).
 - AWS errors are classified with `smithy.APIError.ErrorCode()` plus the HTTP status, never typed errors alone
   (`GetObjectTagging` returns an untyped `NoSuchKey`).
 
@@ -752,7 +778,7 @@ message of only such recipients completes.
   S3, STS, web identity); the LMTP ClientHello is asserted to offer only TLS 1.3 and PQ groups; integration and e2e put
   a PQ-only proxy in front of the emulator, so any classical-capable path fails.
 - **Coverage:** 100% unit-only statement coverage on `bridge`, `progress`, `lmtp`, `mailbox`, `address`,
-  `sesnotify`, `queue` and `awsclient`; at least 95% merged overall; a per-package ratchet.
+  `sesnotify`, `queue`, `awsclient` and `pqtls`; at least 95% merged overall; a per-package ratchet.
 - **No skipping:** `t.Skip` and `testing.Short` are banned by lint, and CI fails on any skipped test in
   `go test -json` output.
 - Test images are pinned by digest. The emulator image is built from AWS's GPG-signed package with the fingerprint
@@ -815,6 +841,8 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   lifecycle rule deletes it. A non-empty form without brackets or an `@` (such as `MAILER-DAEMON`) is
   `bad_notification` too, with the same recovery. One with an `@` but no brackets would be sent as the envelope
   sender, so the message would be delivered with the wrong sender.
+- Whether to refuse `http://` proxies (§5.1). The CONNECT line and proxy credentials cross the network in clear,
+  though AWS traffic stays inside TLS. Refusing them is stricter but breaks the common egress-proxy setup.
 - Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. If not, backoff after a redrive must
   be computed differently.
 - Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
