@@ -653,6 +653,18 @@ examples set 60 s (Kubernetes' default of 30 s is too short).
   code, HTTP status and request ID, never the error itself; the SDK's own logger is switched off. The
   reply parser drops text. A lint rule bans `fmt.Print*`, the `log` package and direct `slog` calls outside
   `internal/obs`.
+- `obs`'s logger takes no strings it hasn't checked, no errors and no arbitrary values: attributes are integers,
+  durations, times, flags and tokens (ASCII letters, digits, `.`, `_` and `-`, at most 128 bytes; anything else
+  is logged as `[invalid]`, so a value with `@`, a space, a slash or a colon can't get through). Parts of an
+  address (a local part, a domain, a mailbox name) still pass, so callers pass only IDs, codes and classes, and
+  the canary test below is what catches a token-shaped leak. Messages and keys are string literals: a test fails
+  any non-test direct conversion of something else to `obs.Msg` or `obs.Key`, and any alias, redefinition,
+  explicit type argument or pointer type that would hide one. Reviewers must reject what it can't see: an
+  inferred generic type argument, decoding or reflection into either type, and `unsafe`. A message with characters outside a small
+  set is logged as `[invalid]`, but that's only a backstop (reply text such as `550 5.1.1 ...` passes it).
+  `net/http`'s own error log, which can quote a request or a panic value, becomes one fixed line, at most once a
+  minute. Metric label values are tokens declared when the
+  metric is registered; an update with any other value is dropped and counted.
 - The **canary test** runs the whole pipeline with distinctive addresses, subject and body, on every error path and
   at debug level, and asserts they appear nowhere in stdout, stderr, metrics, health output, DLQ attributes or
   tags, including in encoded forms. A positive control proves the canary would be caught.
@@ -660,8 +672,12 @@ examples set 60 s (Kubernetes' default of 30 s is too short).
 ### 5.3 Runtime surface
 
 - **Egress:** AWS endpoints and the LMTP server. **Ingress:** one HTTP port with `/metrics`, `/healthz` and
-  `/readyz`, GET only, with header timeouts and a body limit. No pprof unless `DEBUG_PPROF` is set, and then only on a
-  loopback listener, never the metrics port.
+  `/readyz`, GET (and HEAD) only (405; `OPTIONS *` gets 400), with read, write and idle timeouts, an 8 KiB
+  header limit (net/http allows 4 KiB more, then answers 431), at most 64 open connections and no request bodies
+  (413). The port must be reachable only by the probes and the metrics scraper (a NetworkPolicy in
+  Kubernetes): anyone who can reach it can hold all 64 connections and so fail the liveness probe. No pprof unless `DEBUG_PPROF` is set, and then only on a loopback listener, never the metrics port,
+  and only CPU and runtime profiles in pprof's binary format (no index page or text dumps). The pprof server
+  answers only a `Host` of `localhost` or a loopback IP (403 otherwise), against DNS rebinding.
 - **Input validation:** an address that is empty, isn't valid UTF-8, or contains CR, LF, NUL or any other C0 or C1
   control character, DEL, `<`, `>`, non-ASCII space, or format (bidi, zero-width) or line and paragraph separator
   characters makes the whole notification `bad_notification`, whatever its length, and no bytes reach LMTP.
@@ -720,7 +736,9 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
   because the loop doesn't receive while every worker is busy: one slow 48 MiB delivery takes up to 13.8 min at
   the default DATA deadline (§3.5), longer than the default window. A handler stuck for good still fails it,
   since its heartbeat stops at the 12-hour limit (§3.1). LMTP errors, `tls_policy` included, never fail it (§5.1).
-  `/readyz` reports that the process started with a valid config.
+  `/readyz` reports that the process started with a valid config. Both answer `ok` or `503 unavailable`, never
+  detail. A last success more than `LIVENESS_WINDOW` in the future (the wall clock stepped back) also fails
+  `/healthz`, so a clock step can't hide a dead poller.
 - Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result (`delivered`,
   `temp_failed`, `perm_failed`, `dropped_by_policy`, and `deduped` for indices covered by dedupe, which had no LMTP
   delivery of their own); DLQ sends by reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS
@@ -728,7 +746,9 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
   count; verdicts by type and status; last successful poll and delivery timestamps; `config_conflict`,
   `hold_failed`, unreadable-tag, `object_missing` and LRU eviction counters (by what was lost); bodies read
   without checksum validation (§3.6 step 1); build info. Labels
-  never carry addresses.
+  never carry addresses: every label value is declared when its metric is registered, every combination is
+  exported from the start at zero, and an undeclared value is dropped and counted in
+  `seslmtp_obs_invalid_label_values_total`. `obs` writes the text format version 0.0.4.
 - `docs/operations.md` will list recommended alerts: DLQ depth, oldest message age, `object_missing`,
   `config_conflict`, TLS policy (AWS and LMTP) and auth errors.
 
