@@ -113,8 +113,13 @@ through a limit of 1 MiB, the SQS maximum.
 - The raw message as SES received it, up to 40 MB including headers (the SES S3 action limit), treated as opaque
   bytes. A larger object (`MAX_MESSAGE_BYTES`) is `too_large`, judged from `ContentLength` before any LMTP traffic.
 - Bucket default encryption (SSE-S3 or SSE-KMS) is transparent; SSE-KMS needs `kms:Decrypt`.
-- **SES client-side encryption is not supported.** Such an object is detected from its metadata and goes to the
-  DLQ as `encrypted_object_unsupported`; ciphertext is never delivered.
+- **SES client-side encryption is not supported.** SES encrypts with the S3 Encryption Client, which stores its
+  envelope as user metadata named `x-amz-*` (`x-amz-meta-x-amz-key-v2`, `x-amz-meta-x-amz-cek-alg` and so on, or
+  short names such as `x-amz-meta-x-amz-c` in v3 and later). Any user metadata key starting `x-amz-` marks the
+  object as encrypted, so a future format is caught too, and so does user metadata S3 reports it couldn't return
+  (`x-amz-missing-meta`), which might hold the envelope: a false positive keeps the object and sends the message
+  to the DLQ, where a miss would deliver ciphertext. Such a message goes to the DLQ as
+  `encrypted_object_unsupported`; `objstore` withholds the body, so ciphertext is never delivered.
 - A zero-byte object is `bad_object`.
 
 ## 3. Behaviour
@@ -373,8 +378,13 @@ explicit and dependencies stay minimal.
 The ordering here is invariant 2 in AGENTS.md, and it lives only in `internal/bridge`.
 
 1. **Commit point:** the final `.` is sent only after the S3 body returned `io.EOF` with a nil error, including any
-   checksum validation the SDK performs (its defaults are asserted in integration tests), and only if the shutdown
-   deadline hasn't passed.
+   checksum validation the SDK performs, and only if the shutdown deadline hasn't passed. `objstore` requests
+   validation on every `GetObject` (`ChecksumMode: ENABLED`) instead of relying on the client's default, so the SDK
+   checks the body whenever S3 returns a full-object checksum the SDK supports (CRC32, CRC32C, CRC64NVME, SHA-1,
+   SHA-256 or SHA-512). S3 adds a full-object CRC64NVME to new objects uploaded without a checksum, so SES objects
+   are expected to carry one. A body without a checksum the SDK validates (none, a multipart object's composite
+   one, or MD5 or an XXHASH, which the SDK doesn't compute) isn't validated and is counted in a metric
+   (integration tests assert which kind SES writes).
 2. After `.`, the replies are always read and the results recorded (tags, DLQ remainder) on a detached context
    bounded by `POST_DOT_TIMEOUT` (default 20 s), regardless of SIGTERM or a heartbeat failure. Only
    `DeleteMessage` may be skipped.
@@ -392,7 +402,12 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
 ### 3.7 Completion policy
 
 - **`delete` (default):** once complete, delete the object with `If-Match: <etag>` (the ETag from our `GetObject`,
-  or from `HeadObject` when nothing needed fetching). `NoSuchKey` counts as success; `412` is temporary. An object
+  or from `HeadObject` when nothing needed fetching; an ETag that isn't a quoted entity tag, `*` included, is never
+  sent). `NoSuchKey` counts as success. A `412` is checked with `HeadObject`, because S3 also answers `412` when a
+  versioned bucket's current version is a delete marker: an object that's gone counts as success, otherwise the
+  `412`, like a `409` from a concurrent write, is temporary. The ETag must come from a read made before the tag
+  read that the completion decision rests on, so an object rewritten at the same key in between fails `If-Match`
+  instead of being deleted with its mail undelivered. An object
   with any `perm_failed` index, an unreadable tag or `seslmtp-hold` is never deleted; the bucket lifecycle rule is
   the backstop. There is no state tag under `delete`; the LRU is the only marker afterwards.
 - **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule. Like
@@ -526,7 +541,10 @@ SQS message. After `.`, §3.6 step 2 applies. `terminationGracePeriodSeconds` mu
     `prefix` parameter to match), so the grant is unconditioned; it lets the bridge list keys, which are SES
     message IDs, in a bucket it can already read;
   - `arn:aws:s3:::<bucket>/<prefix>*`: `s3:GetObject` (covers `HeadObject`), `s3:GetObjectTagging`,
-    `s3:PutObjectTagging`, and `s3:DeleteObject` under the `delete` policy only;
+    `s3:PutObjectTagging`, and `s3:DeleteObject` under the `delete` policy only. Recommended with it: two `Deny`
+    statements for `s3:DeleteObject` on the same resource, one with `"Null": {"s3:if-match": "true"}` and one with
+    `"StringEquals": {"s3:if-match": "*"}`, so S3 itself refuses a delete without an ETag condition (invariant 2
+    then doesn't rest on the client alone);
   - `kms:Decrypt` on the bucket's key only (with a `kms:ViaService` condition) for SSE-KMS, plus the KMS
     permissions SQS needs if the queues are KMS-encrypted;
   - the source queue's policy allows `sqs:SendMessage` only from `sns.amazonaws.com` with `aws:SourceArn` equal to
@@ -670,7 +688,8 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
   delivery of their own); DLQ sends by reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS
   errors and the negotiated group; message size and delivery duration histograms; SQS message age and receive
   count; verdicts by type and status; last successful poll and delivery timestamps; `config_conflict`,
-  `hold_failed`, unreadable-tag, `object_missing` and LRU eviction counters (by what was lost); build info. Labels
+  `hold_failed`, unreadable-tag, `object_missing` and LRU eviction counters (by what was lost); bodies read
+  without checksum validation (§3.6 step 1); build info. Labels
   never carry addresses.
 - `docs/operations.md` will list recommended alerts: DLQ depth, oldest message age, `object_missing`,
   `config_conflict`, TLS policy (AWS and LMTP) and auth errors.
@@ -778,7 +797,7 @@ message of only such recipients completes.
   S3, STS, web identity); the LMTP ClientHello is asserted to offer only TLS 1.3 and PQ groups; integration and e2e put
   a PQ-only proxy in front of the emulator, so any classical-capable path fails.
 - **Coverage:** 100% unit-only statement coverage on `bridge`, `progress`, `lmtp`, `mailbox`, `address`,
-  `sesnotify`, `queue`, `awsclient` and `pqtls`; at least 95% merged overall; a per-package ratchet.
+  `sesnotify`, `objstore`, `queue`, `awsclient` and `pqtls`; at least 95% merged overall; a per-package ratchet.
 - **No skipping:** `t.Skip` and `testing.Short` are banned by lint, and CI fails on any skipped test in
   `go test -json` output.
 - Test images are pinned by digest. The emulator image is built from AWS's GPG-signed package with the fingerprint
@@ -884,7 +903,17 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   in one (`mail//<id>` has an empty segment), and an `objectKeyPrefix` without its `/` next to an `objectKey` with
   it (they disagree). A real send with a prefixed rule (one prefix ending in `/`, one without) settles all of these
   before go-live; until then both key forms are accepted and operators end the prefix with `/` (§2.2).
-- The exact S3 metadata names that identify SES client-side-encrypted objects, and how the
+- Which S3 Encryption Client format SES writes, and whether SES puts any `x-amz-*` user metadata on unencrypted
+  objects (which the `x-amz-` rule in §2.2 would send to the DLQ). A real send with and without a KMS key answers
+  both; if SES ever used instruction files instead of metadata, detection would need another check. Also whether
+  SES stores a full-object checksum (§3.6 step 1), and how the
   `AMAZON_SES_SETUP_NOTIFICATION` object should be documented for operators. If SES publishes a notification for
   it, the parser sends it to the DLQ as `bad_notification` (its key isn't a valid message ID); the real send shows
   whether it should be classified and deleted like an SNS confirmation instead.
+- S3's error shapes, which `objstore`'s unit tests take from AWS documentation or infer, and encode in a fake
+  endpoint: a conditional delete of a missing key (`404 NoSuchKey`, inferred), of a changed one (`412`), and on a
+  versioned bucket whose current version is a delete marker (`412` as documented, though a third party reports
+  `404` from real buckets; both are handled); a bodiless `404` on `HeadObject`; an untyped `NoSuchKey`
+  from the tagging calls, including whether `GetObjectTagging` on a delete marker answers `404` or `405` (a `405`
+  would take the generic temporary path instead of the `NoSuchKey` rule). An `objstore` contract test against the
+  emulator, and a real S3 check for what the emulator can't show, settle them.
