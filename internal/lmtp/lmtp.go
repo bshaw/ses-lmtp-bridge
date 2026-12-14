@@ -211,9 +211,9 @@ type Delivery struct {
 // recipient. Cancelling ctx before the final "." aborts the transaction without committing it; after the
 // ".", ctx is ignored and the replies are read within PostDotTimeout.
 //
-// A shutdown bound must be a deadline on ctx (invariant 5): the write carrying the "." can't outlast it. A
-// plain cancellation is checked just before that write, so one that arrives during the write doesn't stop
-// it.
+// A shutdown bound is ctx ending (invariant 5): the "." isn't sent once ctx has ended, and ctx ending,
+// or reaching its deadline, during the write carrying the "." cuts that write short. The delivery then
+// counts as committed, with a temporary result.
 func (c *Client) Deliver(ctx context.Context, m Message) Delivery {
 	d := Delivery{Recipients: make([]Result, len(m.Recipients))}
 	t := &txn{c: c, m: &m, d: &d, done: make([]bool, len(m.Recipients)), ctx: ctx}
@@ -312,7 +312,11 @@ func (t *txn) run(ctx context.Context, header []byte) {
 	// Close the TCP connection, not the TLS layer: close_notify adds nothing to LMTP, which frames its own
 	// data, and sending it could block on a server that has stopped reading.
 	defer func() { _ = raw.Close() }()
-	stop := context.AfterFunc(ctx, t.cancel)
+	hookDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		t.cancel()
+		close(hookDone)
+	})
 	defer stop()
 
 	if !t.open(ctx) || !t.envelope(header) {
@@ -330,7 +334,7 @@ func (t *txn) run(ctx context.Context, header []byte) {
 	if !t.data(header) {
 		return
 	}
-	if !t.commit(ctx, stop) {
+	if !t.commit(ctx, stop, hookDone) {
 		return
 	}
 	t.replies(accepted)
@@ -602,23 +606,32 @@ func (t *txn) data(header []byte) bool {
 	return true // The last of the payload is still buffered: commit flushes it with the ".".
 }
 
-// commit sends the final "." unless ctx has ended (design §3.6 step 1, invariant 5). Once stop succeeds,
-// the cancellation hook can no longer fire, so from here on ctx only bounds the write of the ".".
-func (t *txn) commit(ctx context.Context, stop func() bool) bool {
-	if !stop() || t.isCancelled() || ctx.Err() != nil {
-		t.fail(Result{Reason: ReasonAborted, Stage: StageBody}, context.Cause(ctx))
-		return false
-	}
+// commit sends the final "." unless ctx has ended (design §3.6 step 1, invariant 5). The cancellation hook
+// stays armed for the write of the ".": ctx ending during it, by cancellation or deadline, cuts the write
+// short. The check and the write deadline are set under t.mu, so the hook either runs first (abort) or cuts
+// the write. Only once the write is done is the hook stopped, and waited for if it already started, so the
+// replies are read on their own deadline whatever happens to ctx.
+func (t *txn) commit(ctx context.Context, stop func() bool, hookDone <-chan struct{}) bool {
 	deadline := time.Now().Add(t.c.cfg.CommandTimeout)
 	if cd, ok := ctx.Deadline(); ok && cd.Before(deadline) {
 		deadline = cd
 	}
+	t.mu.Lock()
+	if t.cancelled || ctx.Err() != nil {
+		t.mu.Unlock()
+		t.fail(Result{Reason: ReasonAborted, Stage: StageBody}, context.Cause(ctx))
+		return false
+	}
 	_ = t.raw.SetDeadline(deadline)
 	// From the first write of the "." the server may have it, even if the write then fails.
 	t.d.Committed = true
+	t.mu.Unlock()
 	_, err := t.w.WriteString(".\r\n")
 	if err == nil {
 		err = t.w.Flush()
+	}
+	if !stop() {
+		<-hookDone // It set a deadline in the past; replies sets its own once it has finished.
 	}
 	if err != nil {
 		t.failIO(StageDot, err)

@@ -377,8 +377,11 @@ explicit and dependencies stay minimal.
 - **Body reads:** the client checks the context between reads of the S3 stream, including the reads that measure
   an over-declared size, but can't interrupt a read, so the caller bounds them (the `GetObject` context).
 - **Post-`.` timeout:** the client's own reply timeout is part of `POST_DOT_TIMEOUT` (§3.6 step 2), which must
-  also leave time to record the results. The shutdown bound reaches the client as a context deadline, so the
-  write carrying the `.` can't outlast it.
+  also leave time to record the results. The shutdown bound reaches the client as its context ending: the `.` isn't
+  sent once the context has ended, and the context ending (or reaching a deadline) during the write that carries
+  the `.` cuts that write short, so it can't outlast the bound. A cut write counts as committed, with a temporary
+  result: the server may have the `.`. The bridge's handler contexts exist before SIGTERM, so the bound arrives as
+  a cancellation, not a deadline (§3.11).
 - **Error text:** results and errors carry codes and fixed messages only. Certificate failures don't quote the
   certificate's names, and a body-read failure doesn't repeat the reader's error text.
 - **Reply classification**, by enhanced status code when `ENHANCEDSTATUSCODES` is advertised:
@@ -944,12 +947,6 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   heartbeat fails, the bridge aborts before the `.`, and the message reappears after the visibility timeout, so
   a delivery longer than V/3 keeps failing until `maxReceiveCount` sends it to the DLQ. Nothing is lost. A real
   SQS test (receive, let it reappear after 12 hours, extend it) settles it.
-- How the bridge holds the final `.` to the shutdown deadline (invariant 5). `lmtp` bounds the write that carries
-  the `.` only by a deadline on its context, but the queue hands each message a context created before SIGTERM,
-  and a deadline can't be added to a context afterwards, so the deadline reaches the handler only as a
-  cancellation. `lmtp` checks that just before the write, so a write that starts in time can still finish late,
-  bounded only by `LMTP_COMMAND_TIMEOUT`. The `bridge` PR must close this, for example by giving `lmtp` the
-  shutdown deadline once it's known.
 - Whether dedupe also applies against an address delivered in an earlier attempt (for example after a recipient
   is added to the map and its remainder is redriven), §3.3.
 - Which characters SES's inbound SMTP endpoint accepts in `RCPT TO`: whether it supports SMTPUTF8 or passes 8-bit

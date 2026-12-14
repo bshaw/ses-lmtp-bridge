@@ -934,6 +934,52 @@ func TestDotWriteBoundedByContextDeadline(t *testing.T) {
 	})
 }
 
+// TestDotWriteCutByCancellation is invariant 5 when the shutdown bound arrives as a cancellation, not a
+// deadline (the queue's handler contexts exist before SIGTERM, design §3.11): ctx ending while the write
+// carrying the "." is blocked cuts that write, so the server never gets the "." after it.
+func TestDotWriteCutByCancellation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		// The server stops reading after the 354 for longer than the cancellation takes to arrive, but
+		// within CommandTimeout (5 s).
+		srv := lmtpfake.New(t, lmtpfake.Script{Delay: map[lmtpfake.Step]time.Duration{lmtpfake.StepPayload: 4 * time.Second}})
+		m := message(t, body, "a@example.com")
+		start := time.Now()
+		m.Body = &cancelAfterReader{r: strings.NewReader(body), cancel: cancel, after: 3 * time.Second}
+		d := newClient(t, srv, nil).Deliver(ctx, m)
+		el := time.Since(start)
+		srv.Wait()
+		if srv.Sessions()[0].Committed {
+			t.Error("the server received the final \".\" after the cancellation")
+		}
+		checkResults(t, d, temp(ReasonConnection, StageDot, 0, Enhanced{}))
+		if !d.Committed {
+			t.Error("the write of the \".\" was attempted, so the delivery must count as committed")
+		}
+		if el != 3*time.Second {
+			t.Errorf("gave up after %v, want 3s", el)
+		}
+	})
+}
+
+// cancelAfterReader returns its body, and at io.EOF schedules cancel for after, so the cancellation lands
+// while the client writes the ".".
+type cancelAfterReader struct {
+	r      io.Reader
+	cancel context.CancelFunc
+	after  time.Duration
+}
+
+func (c *cancelAfterReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		time.AfterFunc(c.after, c.cancel)
+	}
+	return n, err //nolint:wrapcheck // A test reader passes the underlying reader's errors through.
+}
+
 // TestErrorAfterCommitIsNotAbort checks that once the "." is sent, a cancelled context doesn't turn a
 // connection failure into an abort: the result reports what happened to the replies.
 func TestErrorAfterCommitIsNotAbort(t *testing.T) {
