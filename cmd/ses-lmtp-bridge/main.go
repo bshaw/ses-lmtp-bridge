@@ -4,12 +4,22 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"runtime"
 	"runtime/debug"
+	"strings"
+	"syscall"
+
+	"github.com/bshaw/ses-lmtp-bridge/internal/config"
+	"github.com/bshaw/ses-lmtp-bridge/internal/obs"
 )
 
 // version is set at build time with -ldflags "-X main.version=v1.2.3".
@@ -23,41 +33,77 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	// SIGTERM starts the shutdown of design §3.11; SIGINT does the same for an interactive run. Once it has
+	// started, a second signal kills the process, which is no worse than a crash (design §3.6).
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	context.AfterFunc(ctx, stop)
+	code := run(ctx, os.Args[1:], env{stdout: os.Stdout, stderr: os.Stderr, source: config.OS(), open: openAWS})
+	stop()
+	os.Exit(code)
+}
+
+// env is what run reads and writes, so tests can replace it.
+type env struct {
+	stdout, stderr io.Writer
+	source         config.Source
+	open           opener
+	// serveHTTP serves the metrics and health endpoints; nil is obs.Serve.
+	serveHTTP func(context.Context, net.Listener, http.Handler, *obs.Logger) error
 }
 
 // run parses args and returns the process exit code.
-func run(args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, e env) int {
 	fs := flag.NewFlagSet("ses-lmtp-bridge", flag.ContinueOnError)
-	fs.SetOutput(stderr) // parse errors
-	fs.Usage = func() {} // usage is printed below, to the right stream
+	fs.SetOutput(e.stderr) // parse errors
+	fs.Usage = func() {}   // usage is printed below, to the right stream
 	showVersion := fs.Bool("version", false, "print the version and exit")
+	checkConfig := fs.Bool("check-config", false, "validate the configuration and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			// Asked for, so it goes to stdout (`--help | less` works).
-			printUsage(fs, stdout)
+			printUsage(fs, e.stdout)
 			return exitOK
 		}
-		printUsage(fs, stderr)
+		printUsage(fs, e.stderr)
 		return exitUsage
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "ses-lmtp-bridge: unexpected argument %q\n", fs.Arg(0))
-		printUsage(fs, stderr)
+		fmt.Fprintf(e.stderr, "ses-lmtp-bridge: unexpected argument %q\n", fs.Arg(0))
+		printUsage(fs, e.stderr)
 		return exitUsage
 	}
 	if *showVersion {
-		fmt.Fprintln(stdout, "ses-lmtp-bridge", buildVersion())
+		fmt.Fprintln(e.stdout, "ses-lmtp-bridge", buildVersion())
 		return exitOK
 	}
-	fmt.Fprintln(stderr, "ses-lmtp-bridge: the bridge is not implemented yet")
-	return exitError
+	cfg, err := config.Load(e.source)
+	if err != nil {
+		// config's errors name settings and cite the map file by line, never quoting a value (design §4).
+		for line := range strings.SplitSeq(err.Error(), "\n") {
+			fmt.Fprintln(e.stderr, "ses-lmtp-bridge:", line)
+		}
+		return exitError
+	}
+	if *checkConfig {
+		// The AWS checks of design §3.10 (queue attributes, retention) aren't implemented yet.
+		fmt.Fprintln(e.stdout, "ses-lmtp-bridge: the settings and mailbox map are valid; AWS isn't checked yet")
+		return exitOK
+	}
+	return serve(ctx, cfg, e)
 }
 
 func printUsage(fs *flag.FlagSet, w io.Writer) {
 	fmt.Fprintf(w, "Usage of %s:\n", fs.Name())
 	fs.SetOutput(w)
 	fs.PrintDefaults()
+	fmt.Fprintln(w, "\nEnvironment (an empty variable is the same as an unset one):")
+	for _, s := range config.Settings() {
+		fmt.Fprintf(w, "  %s", s.Name)
+		if s.Default != "" {
+			fmt.Fprintf(w, " (default %s)", s.Default)
+		}
+		fmt.Fprintf(w, "\n    \t%s\n", s.Doc)
+	}
 }
 
 // buildVersion returns the stamped version, or else the module version Go recorded, or else "devel".
@@ -75,3 +121,14 @@ func pickVersion(stamped string, bi *debug.BuildInfo, ok bool) string {
 	}
 	return "devel"
 }
+
+// metricVersion is the version for the build-info metric, whose label values must be tokens (design §7):
+// semver build metadata ("+dirty") is cut off, and anything else outside the token charset is exported as
+// "invalid" by obs.
+func metricVersion(v string) string {
+	v, _, _ = strings.Cut(v, "+")
+	return v
+}
+
+// goVersion is the toolchain version, for the build-info metric.
+func goVersion() string { return runtime.Version() }

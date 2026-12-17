@@ -522,7 +522,8 @@ flight is abandoned, so any messages it would have returned stay hidden for one 
 poll could take 20 s, longer than a short `SHUTDOWN_TIMEOUT`). Both still count as receives in
 `ApproximateReceiveCount`, so frequent restarts use up `maxReceiveCount` (§3.10). If the deadline hits before
 `.`, it drops the LMTP connection so nothing is committed, and doesn't delete the SQS message. After `.`, §3.6 step 2
-applies. `terminationGracePeriodSeconds` must be greater than `SHUTDOWN_TIMEOUT` + `POST_DOT_TIMEOUT` + 5 s; the
+applies. SIGINT is handled the same way. A second signal ends the process at once, which is no worse than a crash
+(§3.6). A signal while start-up is still connecting to AWS exits 0, since nothing has been received. `terminationGracePeriodSeconds` must be greater than `SHUTDOWN_TIMEOUT` + `POST_DOT_TIMEOUT` + 5 s; the
 examples set 60 s (Kubernetes' default of 30 s is too short).
 
 ## 4. Configuration and deployment contract
@@ -740,7 +741,8 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
 
 ## 7. Observability
 
-- Structured JSON logs through `log/slog`; level configurable.
+- Structured JSON logs through `log/slog` on standard error; level configurable. An invalid configuration is
+  reported before the logger exists, as plain lines on standard error that name each setting (§4).
 - `/healthz` (liveness) fails when neither a `ReceiveMessage` call (even an empty one) nor a heartbeat extension
   has succeeded for `LIVENESS_WINDOW` (default 10 min), including on persistent auth errors. Heartbeats count
   because the loop doesn't receive while every worker is busy: one slow 48 MiB delivery takes up to 13.8 min at
