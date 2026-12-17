@@ -320,7 +320,9 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
   is in neither the source queue nor the DLQ (match `bridge_ses_message_id`); remove `seslmtp-hold` and `seslmtp-v1`
   together in one `PutObjectTagging`; then redrive the conflicting notification, which starts fresh.
 - **Capacity:** before any LMTP connection, the tag set after our write must fit in S3's 10 tags (our existing
-  `seslmtp-v1` reuses its slot; `retain` needs one more). Otherwise DLQ `tag_capacity`, object kept. `seslmtp-hold`
+  `seslmtp-v1` reuses its slot; `retain` needs one more). Otherwise DLQ `tag_capacity`, object kept. It's checked
+  only when a tag will be written (a delivery, or the `retain` state tag on completion), so a `bad_recipient`
+  remainder or a verdict `drop` that writes nothing keeps its own outcome. `seslmtp-hold`
   isn't counted, because it's only written on a conflict: on an object that already has no room for it, a conflict
   always ends in `hold_failed`.
 - A tag write can fail after a successful delivery, so a duplicate remains possible in that narrow window. That's
@@ -436,7 +438,11 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
   versioned bucket's current version is a delete marker: an object that's gone counts as success, otherwise the
   `412`, like a `409` from a concurrent write, is temporary. The ETag must come from a read made before the tag
   read that the completion decision rests on, so an object rewritten at the same key in between fails `If-Match`
-  instead of being deleted with its mail undelivered. An object
+  instead of being deleted with its mail undelivered. For the same reason, the completing write checks that its
+  fresh read still marks delivered every index the first read did; if not, the object was replaced, so nothing
+  is written and the message is retried (a possible duplicate, never a loss). `PutObjectTagging` has no
+  condition, so a tag write can still land on an object replaced between the fresh read and the write; only
+  the one-action-per-prefix requirement (§3.4) rules that out. An object
   with any `perm_failed` index, an unreadable tag or `seslmtp-hold` is never deleted; the bucket lifecycle rule is
   the backstop. There is no state tag under `delete`; the LRU is the only marker afterwards.
 - **`retain`:** once complete, add `seslmtp-state=delivered` and leave expiry to the lifecycle rule. Like
@@ -450,7 +456,8 @@ Default: deliver everything and let the mailbox's own rules (Sieve) sort spam us
 `FAIL` → `dlq` (default), `deliver` or `drop`; spam `FAIL` → `deliver` (default) or `dlq`. Verdict `dlq` sends the
 whole message with reason `virus` or `spam` and keeps the object; verdict `drop` marks every index dropped by
 policy. A verdict applies to the whole message, `bad_recipient` indices (§2.2) included: under `dlq` the reason is
-the verdict's, and under `drop` they're dropped too. Verdict counts are metrics (status only).
+the verdict's, and under `drop` they're dropped too. The virus verdict is applied first: a virus `FAIL` under `dlq` or
+`drop` decides the message whatever the spam verdict. Verdict counts are metrics (status only).
 
 ### 3.9 Dead-letter queue
 
