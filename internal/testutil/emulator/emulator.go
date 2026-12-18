@@ -4,7 +4,8 @@
 //
 // Clients reach it only through a TLS proxy that accepts TLS 1.3 with ML-KEM key exchange and nothing
 // else. The emulator itself also accepts classical key exchange, so without the proxy a client path that
-// skipped the PQ-only transport would still pass (invariant 6).
+// skipped the PQ-only transport would still pass (invariant 6). The proxy is also the fault injector:
+// SetFaults makes it throttle, fail, drop connections, delay or skew the clock, request by request.
 package emulator
 
 import (
@@ -18,14 +19,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +56,8 @@ type Emulator struct {
 	Region          string
 	AccessKeyID     string
 	SecretAccessKey string
+
+	proxy *proxy
 }
 
 // Start runs an emulator and its proxy for the rest of the test.
@@ -96,7 +97,7 @@ func Start(tb testing.TB) *Emulator {
 	}
 	waitHealthy(tb, c, upstream, c.Addr(port))
 	p := startProxy(tb, c.Addr(port), upstream)
-	e.URL, e.RootCAs, e.CAPEM = "https://"+p.addr, p.roots, p.caPEM
+	e.URL, e.RootCAs, e.CAPEM, e.proxy = "https://"+p.addr, p.roots, p.caPEM, p
 	return e
 }
 
@@ -142,103 +143,6 @@ func waitHealthy(tb testing.TB, c *container.Container, cfg *tls.Config, addr st
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-}
-
-type proxy struct {
-	addr   string
-	roots  *x509.CertPool
-	caPEM  []byte
-	ln     net.Listener
-	wg     sync.WaitGroup
-	mu     sync.Mutex
-	closed bool
-	conns  map[net.Conn]struct{}
-}
-
-// startProxy terminates PQ-only TLS on 127.0.0.1 and relays the bytes to the emulator over a second
-// PQ-only TLS connection.
-func startProxy(tb testing.TB, upstreamAddr string, upstream *tls.Config) *proxy {
-	tb.Helper()
-	cert, roots, caPEM := serverCert(tb)
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, CurvePreferences: Groups,
-	})
-	if err != nil {
-		tb.Fatal(err)
-	}
-	p := &proxy{addr: ln.Addr().String(), roots: roots, caPEM: caPEM, ln: ln, conns: map[net.Conn]struct{}{}}
-	p.wg.Go(func() { p.serve(upstreamAddr, upstream) })
-	tb.Cleanup(p.close)
-	return p
-}
-
-func (p *proxy) serve(upstreamAddr string, upstream *tls.Config) {
-	for {
-		down, err := p.ln.Accept()
-		if err != nil {
-			return
-		}
-		p.track(down, true)
-		p.wg.Go(func() {
-			defer p.track(down, false)
-			p.relay(down, upstreamAddr, upstream)
-		})
-	}
-}
-
-func (p *proxy) relay(down net.Conn, upstreamAddr string, upstream *tls.Config) {
-	defer func() { _ = down.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	tc, ok := down.(*tls.Conn)
-	// A client that offers no ML-KEM group fails here, before anything reaches the emulator.
-	if !ok || tc.HandshakeContext(ctx) != nil {
-		return
-	}
-	d := tls.Dialer{Config: upstream}
-	up, err := d.DialContext(ctx, "tcp", upstreamAddr)
-	if err != nil {
-		return
-	}
-	p.track(up, true)
-	defer p.track(up, false)
-	defer func() { _ = up.Close() }()
-	done := make(chan struct{}, 2)
-	pipe := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
-		_ = dst.Close()
-		_ = src.Close()
-		done <- struct{}{}
-	}
-	go pipe(up, down)
-	go pipe(down, up)
-	<-done
-	<-done
-}
-
-func (p *proxy) track(c net.Conn, add bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	switch {
-	case add && p.closed:
-		// Accepted or dialled after close: nothing would close it otherwise.
-		_ = c.Close()
-	case add:
-		p.conns[c] = struct{}{}
-	default:
-		delete(p.conns, c)
-	}
-}
-
-func (p *proxy) close() {
-	_ = p.ln.Close()
-	p.mu.Lock()
-	p.closed = true
-	for c := range p.conns {
-		_ = c.Close()
-	}
-	p.mu.Unlock()
-	p.wg.Wait()
 }
 
 // serverCert makes a one-off CA and a certificate for 127.0.0.1 signed by it.
