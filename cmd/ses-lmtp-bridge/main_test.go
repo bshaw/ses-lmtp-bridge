@@ -13,7 +13,7 @@ import (
 )
 
 // usagePrefix is how usage starts; the environment settings follow (TestUsageSettings).
-const usagePrefix = "Usage of ses-lmtp-bridge:\n  -check-config\n    \tvalidate the configuration and exit\n" +
+const usagePrefix = "Usage of ses-lmtp-bridge:\n  -check-config\n    \tvalidate the configuration and the queues, then exit\n" +
 	"  -version\n    \tprint the version and exit\n\nEnvironment"
 
 func TestRun(t *testing.T) {
@@ -41,10 +41,6 @@ func TestRun(t *testing.T) {
 		{
 			name: "positional argument", args: []string{"serve"}, wantCode: exitUsage,
 			wantStderr: "ses-lmtp-bridge: unexpected argument \"serve\"\n" + usagePrefix,
-		},
-		{
-			name: "check config", args: []string{"--check-config"}, wantCode: exitOK,
-			wantStdout: "ses-lmtp-bridge: the settings and mailbox map are valid; AWS isn't checked yet\n",
 		},
 		{
 			name: "invalid config", args: []string{"--check-config"}, wantCode: exitError,

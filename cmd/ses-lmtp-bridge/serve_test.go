@@ -230,7 +230,9 @@ type harness struct {
 
 	onError func(queue.Op, error) // the poll loop's error callback serve passed to open
 	opened  bool
-	dialled chan struct{} // closed when the LMTP client first connects
+	// retention is the report open returns: by default, design §3.10's worked example, which passes.
+	retention queue.Report
+	dialled   chan struct{} // closed when the LMTP client first connects
 }
 
 func newHarness(t *testing.T, script lmtpfake.Script, extra map[string]string) *harness {
@@ -241,6 +243,7 @@ func newHarness(t *testing.T, script lmtpfake.Script, extra map[string]string) *
 	}
 	h := &harness{
 		t: t, lm: lmtpfake.New(t, script), set: &settler{}, obj: &objects{}, logs: &syncBuffer{}, out: &syncBuffer{}, cfg: cfg,
+		retention: passingReport,
 	}
 	// config wants a fixed port; tests take any free one.
 	cfg.MetricsAddr = "127.0.0.1:0"
@@ -268,7 +271,7 @@ func (h *harness) env() env {
 	) (backend, error) {
 		h.onError = onError
 		h.opened = true
-		return backend{src: h.src, objects: h.obj}, nil
+		return backend{src: h.src, objects: h.obj, retention: h.retention}, nil
 	}}
 }
 
@@ -454,6 +457,22 @@ func TestServeOpenErrors(t *testing.T) {
 		{&errOpen{stage: "aws_config", err: awsclient.ErrCABundle}, "AWS_CA_BUNDLE and ca_bundle are unsupported"},
 		{&errOpen{stage: "aws_config", err: awsclient.ErrCredentialSource}, "credential_process"},
 		{&errOpen{stage: "source_queue", err: queue.ErrVisibility}, "visibility timeout is missing or below 10s"},
+		{
+			&errOpen{stage: "queue_attributes", err: queue.ErrAttributes},
+			`"msg":"SQS returned queue attributes the bridge can't read"}`,
+		},
+		{
+			&errOpen{stage: "queue_attributes", err: &queue.AttributesError{Queue: queue.DeadLetterQueue, Err: statusErr(503)}},
+			`"msg":"can't read a queue's attributes","queue":"dlq","class":"server","status":503}`,
+		},
+		{
+			&errOpen{stage: "source_queue", err: errVisibilityChanged},
+			`"msg":"the source queue's visibility timeout changed during start-up; restart"}`,
+		},
+		{
+			&retentionError{report: queue.Report{Failed: []queue.Check{queue.CheckRedriveTarget}}},
+			`"msg":"the source queue's redrive policy doesn't target the DLQ_URL queue","check":"redrive_target"}`,
+		},
 		{
 			&errOpen{stage: "source_queue", err: errors.New("https://sqs.example.com/alice@example.com")},
 			`"msg":"can't open the source queue","class":"other"}`,

@@ -57,7 +57,7 @@ func run(ctx context.Context, args []string, e env) int {
 	fs.SetOutput(e.stderr) // parse errors
 	fs.Usage = func() {}   // usage is printed below, to the right stream
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	checkConfig := fs.Bool("check-config", false, "validate the configuration and exit")
+	checkConfig := fs.Bool("check-config", false, "validate the configuration and the queues, then exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			// Asked for, so it goes to stdout (`--help | less` works).
@@ -85,11 +85,28 @@ func run(ctx context.Context, args []string, e env) int {
 		return exitError
 	}
 	if *checkConfig {
-		// The AWS checks of design §3.10 (queue attributes, retention) aren't implemented yet.
-		fmt.Fprintln(e.stdout, "ses-lmtp-bridge: the settings and mailbox map are valid; AWS isn't checked yet")
-		return exitOK
+		return checkAWS(ctx, cfg, e)
 	}
 	return serve(ctx, cfg, e)
+}
+
+// checkAWS finishes --check-config: it connects to AWS as start-up does, which runs the retention checks of
+// design §3.10 on both queues, and logs their outcome. Nothing is received.
+func checkAWS(ctx context.Context, cfg *config.Config, e env) int {
+	log := obs.NewLogger(e.stderr, cfg.LogLevel)
+	be, err := e.open(ctx, cfg, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			// A signal: the checks didn't finish, which isn't an AWS failure.
+			log.Info(ctx, "stopped before the checks finished")
+			return exitError
+		}
+		logOpenError(ctx, log, err)
+		return exitError
+	}
+	reportRetention(ctx, log, be.retention, nil)
+	fmt.Fprintln(e.stdout, "ses-lmtp-bridge: the configuration and both queues pass the checks")
+	return exitOK
 }
 
 func printUsage(fs *flag.FlagSet, w io.Writer) {

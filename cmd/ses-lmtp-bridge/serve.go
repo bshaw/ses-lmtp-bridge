@@ -33,6 +33,8 @@ type source interface {
 type backend struct {
 	src     source
 	objects bridge.Objects
+	// retention is the outcome of the retention checks (design §3.10), which passed.
+	retention queue.Report
 }
 
 // opener connects to AWS. onError receives the poll loop's own errors (queue.Options.OnError).
@@ -49,7 +51,7 @@ func (s sqsSource) Alive() time.Time { return s.q.Alive() }
 
 // errOpen marks an error from openAWS that has already been reduced to something loggable.
 type errOpen struct {
-	stage string // a token: aws_config or source_queue
+	stage string // a token: aws_config, queue_attributes or source_queue
 	err   error
 }
 
@@ -58,18 +60,30 @@ type errOpen struct {
 func (e *errOpen) Error() string { return "open " + e.stage + " failed" }
 func (e *errOpen) Unwrap() error { return e.err }
 
-// openAWS builds the PQ-only AWS clients, opens the queue (reading its visibility timeout) and the object
-// store.
+// openAWS builds the PQ-only AWS clients, runs the retention checks on both queues' attributes (design
+// §3.10; a failed check is a *retentionError), opens the queue (reading its visibility timeout) and the object
+// store. Nothing is received.
 func openAWS(ctx context.Context, cfg *config.Config, onError func(queue.Op, error)) (backend, error) {
 	clients, err := awsclient.New(ctx, awsclient.Options{Region: cfg.Region})
 	if err != nil {
 		return backend{}, &errOpen{stage: "aws_config", err: err}
 	}
+	r, err := queue.ReadRetention(ctx, clients.SQS, cfg.QueueURL, cfg.DLQURL)
+	if err != nil {
+		return backend{}, &errOpen{stage: "queue_attributes", err: err}
+	}
+	rep, err := evaluateRetention(cfg, r)
+	if err != nil {
+		return backend{}, err
+	}
 	q, err := queue.Open(ctx, clients.SQS, queueOptions(cfg, onError))
 	if err != nil {
 		return backend{}, &errOpen{stage: "source_queue", err: err}
 	}
-	return backend{src: sqsSource{q: q}, objects: objstore.New(clients.S3)}, nil
+	if q.Visibility() != r.Visibility {
+		return backend{}, &errOpen{stage: "source_queue", err: errVisibilityChanged}
+	}
+	return backend{src: sqsSource{q: q}, objects: objstore.New(clients.S3), retention: rep}, nil
 }
 
 // queueOptions are the queue's settings from cfg.
@@ -107,6 +121,7 @@ func serve(ctx context.Context, cfg *config.Config, e env) int {
 		logOpenError(ctx, log, err)
 		return exitError
 	}
+	reportRetention(ctx, log, be.retention, m.retentionWarning)
 	b, err := newBridge(cfg, client, be.objects, reg, log)
 	if err != nil {
 		log.Error(ctx, "can't start the bridge")
@@ -195,9 +210,21 @@ func newBridge(
 }
 
 // logOpenError logs a failure to reach AWS at start-up with what may be logged of it (design §5.2):
-// fixed reasons for configuration errors, and class, code and status for SDK errors.
+// fixed reasons for configuration errors and failed retention checks, and class, code and status for SDK
+// errors.
 func logOpenError(ctx context.Context, log *obs.Logger, err error) {
+	var re *retentionError
+	var ae *queue.AttributesError
 	switch {
+	case errors.As(err, &re):
+		logRetentionFailures(ctx, log, re.report)
+	case errors.Is(err, queue.ErrAttributes):
+		log.Error(ctx, "SQS returned queue attributes the bridge can't read")
+	case errors.As(err, &ae):
+		log.Error(ctx, "can't read a queue's attributes", append([]obs.Attr{obs.Token("queue", ae.Queue)},
+			awsAttrs(err)...)...)
+	case errors.Is(err, errVisibilityChanged):
+		log.Error(ctx, "the source queue's visibility timeout changed during start-up; restart")
 	case errors.Is(err, awsclient.ErrRegion), errors.Is(err, awsclient.ErrLoad):
 		log.Error(ctx, "can't load the AWS configuration")
 	case errors.Is(err, awsclient.ErrCABundle):

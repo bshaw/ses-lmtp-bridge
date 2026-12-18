@@ -502,11 +502,14 @@ The object must outlive every retry and one redrive cycle.
   days**, so an automatically moved message always leaves at least 2 days to notice and redrive it.
 - The operator declares the lifecycle as `S3_LIFECYCLE_DAYS` (the bridge can't read it). It's always
   required. Start-up and `--check-config` read both queues' attributes, compute H and the minimum, log them, and
-  **fail** if the source queue has no redrive policy, its redrive target (`deadLetterTargetArn`) isn't the
-  `DLQ_URL` queue, source retention is below H, DLQ retention − H is below 2 days, or `S3_LIFECYCLE_DAYS` is below
-  DLQ retention + 2 days, so an object always outlives its automatically moved message (this also implies the
-  lifecycle exceeds H + 2 days). They warn, with a metric, if `S3_LIFECYCLE_DAYS` is below the full minimum above or
-  DLQ retention is below the 14-day maximum.
+  **fail** if the source queue has no redrive policy (or one without a whole `maxReceiveCount` of at least 1), its
+  redrive target (`deadLetterTargetArn`) isn't the `DLQ_URL` queue (its `QueueArn`), its visibility timeout is
+  outside 10 s to 12 hours (§3.1), source retention is below H, DLQ retention − H is below 2 days, or
+  `S3_LIFECYCLE_DAYS` is below DLQ retention + 2 days, so an object always outlives its automatically moved message
+  (this also implies the lifecycle exceeds H + 2 days). They warn, with the `seslmtp_retention_warning` gauge
+  (labelled by check), if `S3_LIFECYCLE_DAYS` is below the full minimum above or DLQ retention is below the 14-day
+  maximum. Each failed or warned check is logged under a fixed check name, never with a queue's URL or ARN. So
+  `--check-config` needs AWS credentials and network access, like start-up; it receives nothing.
 - `bridge_redrive_by` = `mail.timestamp` + lifecycle − H − 2 days. Messages moved automatically by SQS carry no
   such attribute; their deadline is the DLQ's own expiry, which the start-up checks keep before the object's
   expiry.
@@ -529,7 +532,7 @@ examples set 60 s (Kubernetes' default of 30 s is too short).
 ## 4. Configuration and deployment contract
 
 - Environment variables, plus a YAML file (`CONFIG_FILE`) for the mailbox map (§3.3). Every optional setting has a
-  documented default; `--help` prints them and `--check-config` validates and exits. `internal/config` is the
+  documented default; `--help` prints them and `--check-config` validates them and the queues (§3.10), then exits. `internal/config` is the
   single source of truth, and `docs/configuration.md` will be generated from it. Start-up reports every invalid
   setting at once, by name, never quoting a value; the map file is cited by line (§9 case 32).
 - An empty variable is the same as an unset one, for every setting. So an empty `S3_KEY_PREFIX` means no prefix
@@ -757,7 +760,7 @@ test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot
   errors and the negotiated group; message size and delivery duration histograms; SQS message age and receive
   count; verdicts by type and status; last successful poll and delivery timestamps; `config_conflict`,
   `hold_failed`, unreadable-tag, `object_missing` and LRU eviction counters (by what was lost); bodies read
-  without checksum validation (§3.6 step 1); build info. Labels
+  without checksum validation (§3.6 step 1); retention warnings from start-up (§3.10); build info. Labels
   never carry addresses: every label value is declared when its metric is registered, every combination is
   exported from the start at zero, and an undeclared value is dropped and counted in
   `seslmtp_obs_invalid_label_values_total`. `obs` writes the text format version 0.0.4.

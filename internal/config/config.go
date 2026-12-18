@@ -2,8 +2,8 @@
 
 // Package config reads the bridge's settings from the environment and the mailbox map from a YAML file
 // (design §4). It's the single source of truth for every setting's name, default and documentation, and it
-// validates everything it can without calling AWS, so --check-config and start-up fail early. The retention
-// checks (design §3.10) need the queues' attributes and run later, at start-up.
+// validates everything it can without calling AWS, so a bad setting fails before AWS is called. The retention
+// checks (design §3.10) need the queues' attributes and run afterwards, at start-up and in --check-config.
 //
 // Errors name the setting, and cite the mailbox map by line, never by value (design §9 case 32): a value can
 // be an address, and a failed parse can echo it.

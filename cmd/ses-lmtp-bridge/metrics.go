@@ -17,11 +17,16 @@ const classNoHandle = "no_receipt_handle"
 
 // mainMetrics are the poll loop's metrics (design §7); the bridge registers its own.
 type mainMetrics struct {
-	pollErrors *obs.Counter
-	alive      *obs.Gauge
+	pollErrors       *obs.Counter
+	alive            *obs.Gauge
+	retentionWarning *obs.Gauge
 }
 
 func newMainMetrics(reg *obs.Registry) *mainMetrics {
+	warnings := []string{}
+	for _, w := range queue.Warnings() {
+		warnings = append(warnings, string(w))
+	}
 	classes := []string{classNoHandle}
 	for c := awsclient.ClassOther; c <= awsclient.ClassNetwork; c++ {
 		classes = append(classes, c.String())
@@ -35,6 +40,9 @@ func newMainMetrics(reg *obs.Registry) *mainMetrics {
 		alive: reg.Gauge("seslmtp_last_alive_timestamp_seconds",
 			"Unix time of the last successful ReceiveMessage or visibility extension; /healthz fails once it's "+
 				"older than LIVENESS_WINDOW."),
+		retentionWarning: reg.Gauge("seslmtp_retention_warning",
+			"1 when a queue retention check of design section 3.10 warned at start-up, by check.",
+			obs.Label{Name: "check", Values: warnings}),
 	}
 }
 
