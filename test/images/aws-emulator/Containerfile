@@ -4,15 +4,17 @@
 # AWS publishes no container image, only GPG-signed RPM/DEB packages, so we build one.
 # Works with `podman build` and `docker build` alike.
 #
-# Trust chain: package signature verified against the AWS key whose fingerprint is
-# pinned below (documented in the AWS Emulator user guide), and the package version
-# must equal EMULATOR_VERSION, so a newer "latest" upload fails the build loudly
-# instead of silently changing the test environment. The fingerprint is the "SSM Publishing" key
-# the AWS Emulator user guide names for its packages.
+# Trust chain: the package for EMULATOR_VERSION is fetched from its versioned URL (AWS keeps
+# older versions; see LTS/versions.json), so a new AWS release never changes the build, and
+# bumping EMULATOR_VERSION is a deliberate change. Its signature is verified against the AWS
+# "SSM Publishing" key whose fingerprint is pinned below, as the AWS Emulator user guide gives
+# it. Both the package and the installed binary must report EMULATOR_VERSION, as a guard
+# against a mislabelled upload.
 #
-# TLS: the downloads use AL2023's curl, which can't negotiate ML-KEM, so they are classical TLS 1.3.
-# This falls under design §5.1's build-infrastructure exception: the files are public, and their
-# integrity rests on the (classical) GPG signature, never on TLS. The image is for tests only.
+# TLS: the downloads use AL2023's curl, which can't negotiate ML-KEM, so they are classical
+# TLS 1.3. The owner accepted downloads.aws.com under design §5.1's build and distribution
+# infrastructure exception (PR #41, 2026-12-18): the files are public, their integrity rests
+# on the (classical) GPG signature, never on TLS, and the image is for tests only.
 
 ARG BASE_IMAGE=public.ecr.aws/amazonlinux/amazonlinux:2023-minimal@sha256:383fd7bb58eba4f004be4b99b5fd7fb5fe81906b9c85ff587b8aea1ab7e18e8a
 
@@ -23,7 +25,7 @@ ARG EMULATOR_VERSION=1.0.1312.1
 FROM ${BASE_IMAGE} AS fetch
 ARG TARGETARCH
 ARG EMULATOR_VERSION
-ARG EMULATOR_CHANNEL_URL=https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest
+ARG EMULATOR_PACKAGE_BASE=https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS
 ARG AWS_SIGNING_KEY_URL=https://downloads.aws.com/keys/gpg/current.asc
 ARG AWS_SIGNING_KEY_FPR=98BCF336A3BE53B734E967C52E5BF49BD940F624
 WORKDIR /work
@@ -33,14 +35,14 @@ RUN set -eu; \
       arm64|aarch64) arch=aarch64 ;; \
       *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
-    pkg="aws-emulator-${arch}.rpm"; \
+    pkg="aws-emulator-${EMULATOR_VERSION%.*}-${EMULATOR_VERSION##*.}-${arch}.rpm"; \
     curl --proto '=https' --tlsv1.3 -fsSL -o key.asc "${AWS_SIGNING_KEY_URL}"; \
     export GNUPGHOME="$(mktemp -d)"; \
     gpg --batch --with-colons --show-keys key.asc | grep -q "^fpr:::::::::${AWS_SIGNING_KEY_FPR}:" \
       || { echo "signing key fingerprint mismatch" >&2; exit 1; }; \
     gpg --batch --dearmor -o key.gpg key.asc; \
-    curl --proto '=https' --tlsv1.3 -fsSL -o aws-emulator.rpm "${EMULATOR_CHANNEL_URL}/${pkg}"; \
-    curl --proto '=https' --tlsv1.3 -fsSL -o aws-emulator.rpm.sig "${EMULATOR_CHANNEL_URL}/${pkg}.sig"; \
+    curl --proto '=https' --tlsv1.3 -fsSL -o aws-emulator.rpm "${EMULATOR_PACKAGE_BASE}/${pkg}"; \
+    curl --proto '=https' --tlsv1.3 -fsSL -o aws-emulator.rpm.sig "${EMULATOR_PACKAGE_BASE}/${pkg}.sig"; \
     gpg --batch --no-autostart --no-default-keyring --keyring "$PWD/key.gpg" --status-fd 3 \
         --verify aws-emulator.rpm.sig aws-emulator.rpm 3>status.txt; \
     ! grep -Eq "^\[GNUPG:\] (BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG) " status.txt \
@@ -50,7 +52,7 @@ RUN set -eu; \
       || { echo "no valid signature from pinned key" >&2; cat status.txt >&2; exit 1; }; \
     got="$(rpm -qp --nosignature --qf '%{VERSION}.%{RELEASE}' aws-emulator.rpm)"; \
     [ "${got}" = "${EMULATOR_VERSION}" ] \
-      || { echo "signed package version ${got} != pinned ${EMULATOR_VERSION}; bump EMULATOR_VERSION" >&2; exit 1; }; \
+      || { echo "signed package version ${got} != pinned ${EMULATOR_VERSION}" >&2; exit 1; }; \
     sha256sum aws-emulator.rpm | tee aws-emulator.rpm.sha256
 
 FROM ${BASE_IMAGE}
