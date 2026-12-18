@@ -114,6 +114,45 @@ jobs:
       - name: make lint test build
         run: make lint test build
 
+  integration:
+    name: integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      # The tests pull the emulator image by the digest pinned in internal/testutil/emulator. Fail if
+      # that digest wasn't signed by testenv-images on main. This checks where the pin came from; it
+      # doesn't constrain PR code, which can run any image it likes, as in the go job.
+      - name: Verify and pull the emulator image
+        run: |
+          image=$(sed -n -E 's/^const Image = "([^"]+)"$/\1/p' internal/testutil/emulator/emulator.go)
+          if ! grep -Eqx 'ghcr\.io/bshaw/ses-lmtp-bridge-testenv/aws-emulator:[0-9.]+@sha256:[0-9a-f]{64}' <<<"$image"; then
+            echo "::error::cannot read a pinned emulator image from internal/testutil/emulator"; exit 1
+          fi
+          cosign verify \
+            --certificate-identity "https://github.com/bshaw/ses-lmtp-bridge/.github/workflows/testenv-images.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$image" > /dev/null
+          podman pull -q "$image"
+      - name: make integration
+        env:
+          SESLMTP_CONTAINER_ENGINE: podman
+        run: make integration
+      - name: Remove test containers
+        if: always()
+        run: podman rm -f --filter label=io.github.bshaw.ses-lmtp-bridge.test=1
+
   pr-title:
     name: pr-title
     if: github.event_name == 'pull_request'
@@ -170,7 +209,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-workflows, lint-shell, go-policy, go, pr-title, dependency-review]
+    needs: [lint-workflows, lint-shell, go-policy, go, integration, pr-title, dependency-review]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
