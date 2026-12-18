@@ -137,17 +137,16 @@ through a limit of 1 MiB, the SQS maximum.
   a worker is free. `MAX_MESSAGES` defaults to `CONCURRENCY`; a larger batch is allowed only because every held
   receipt handle is heartbeated, including those of messages still waiting for a worker.
 - **Visibility heartbeat:** from its receipt until its handler returns, or until it's deleted or released,
-  `ChangeMessageVisibility` keeps a message hidden, regardless of shutdown, so recording results after the `.`
-  (§3.6 step 2) is never cut short. Releasing a message stops its heartbeat first and waits for the answer to any
-  extension in flight (one attempt, at most 30 s), so none can land afterwards and replace the release's backoff.
-  Deleting it stops the heartbeat without waiting: SQS refuses an extension on a deleted message. The queue's visibility timeout V
-  is read with `GetQueueAttributes`, not configured; start-up fails if it's below 10 s. Every V/3 or 30 s,
-  whichever is shorter, the message is hidden for another V; the 30 s cap keeps heartbeats well inside
-  `LIVENESS_WINDOW` (§7) whatever V is. A failed extension is retried with the equal-jitter backoff below, capped
-  at that interval, and no attempt runs past the point where V/3 of the current timeout is left. When a retry
-  can't start before then, or at once if SQS rejects the receipt handle (`ReceiptHandleIsInvalid`,
-  `MessageNotInflight` or `InvalidParameterValue`), the handler's context is cancelled, and the bridge aborts
-  before the `.` (§9 case 36) with V/3 to spare.
+  `ChangeMessageVisibility` keeps a message hidden, regardless of shutdown, so recording results after the `.` (§3.6
+  step 2) is never cut short. Releasing a message stops its heartbeat first and waits for the answer to any extension in
+  flight (one attempt, at most 30 s), so none can land afterwards and replace the release's backoff. Deleting it stops
+  the heartbeat without waiting: SQS refuses an extension on a deleted message. The queue's visibility timeout V is read
+  with `GetQueueAttributes`, not configured; start-up fails if it's below 10 s. Every V/3 or 30 s, whichever is shorter,
+  the message is hidden for another V; the 30 s cap keeps heartbeats well inside `LIVENESS_WINDOW` (§7) whatever V is. A
+  failed extension is retried with the equal-jitter backoff below, capped at that interval, and no attempt runs past the
+  point where V/3 of the current timeout is left. When a retry can't start before then, or at once if SQS rejects the
+  receipt handle (`ReceiptHandleIsInvalid`, `MessageNotInflight` or `InvalidParameterValue`), the handler's context is
+  cancelled, and the bridge aborts before the `.` (§9 case 36) with V/3 to spare.
 - **12-hour limit:** AWS documents the visibility limit as "12 hours from when the message is first received", and
   extending the timeout doesn't reset it. Whether a later receive of the same message starts a fresh 12 hours
   isn't documented (§14). The bridge assumes it does, and counts from the start of the `ReceiveMessage` call that
@@ -312,13 +311,14 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
     so its remainder is always sent again.
   - `exactSize` is the measured size from §3.5. It never implies completion.
 - **`config_conflict` holds the object:** before its DLQ send, the bridge writes `seslmtp-hold=1` (removing a
-  `seslmtp-state=delivered`, §3.7), which blocks deletion by any notification while still honouring the bitmap. If the hold can't be written, the DLQ send still
-  happens, with a `hold_failed` metric, and the message isn't retried for the hold. Under the `delete` policy the usual
-  conflict is only detected after the first notification has already deleted the object; the result is a loud
-  `config_conflict`, not silent loss, but the object is gone. The one-action-per-prefix rule is the real protection.
-  **Release procedure** (documented and covered by an e2e test): fix the SES actions; wait until the first notification
-  is in neither the source queue nor the DLQ (match `bridge_ses_message_id`); remove `seslmtp-hold` and `seslmtp-v1`
-  together in one `PutObjectTagging`; then redrive the conflicting notification, which starts fresh.
+  `seslmtp-state=delivered`, §3.7), which blocks deletion by any notification while still honouring the bitmap. If the
+  hold can't be written, the DLQ send still happens, with a `hold_failed` metric, and the message isn't retried for the
+  hold. Under the `delete` policy the usual conflict is only detected after the first notification has already deleted
+  the object; the result is a loud `config_conflict`, not silent loss, but the object is gone. The one-action-per-prefix
+  rule is the real protection. **Release procedure** (documented and covered by an e2e test): fix the SES actions; wait
+  until the first notification is in neither the source queue nor the DLQ (match `bridge_ses_message_id`); remove
+  `seslmtp-hold` and `seslmtp-v1` together in one `PutObjectTagging`; then redrive the conflicting notification, which
+  starts fresh.
 - **Capacity:** before any LMTP connection, the tag set after our write must fit in S3's 10 tags (our existing
   `seslmtp-v1` reuses its slot; `retain` needs one more). Otherwise DLQ `tag_capacity`, object kept. It's checked
   only when a tag will be written (a delivery, or the `retain` state tag on completion), so a `bad_recipient`
@@ -406,8 +406,8 @@ explicit and dependencies stay minimal.
 - **Dovecot's size limit** (`quota_mail_size`, advertised as `SIZE`) applies to the stored message, which includes
   the headers Dovecot adds on delivery. A message over the advertised size is refused locally (`too_large`), but one
   that fits on the wire and grows past the limit when stored gets `451 4.2.0` after the `.`, a temporary failure
-  (reason `temp_reply`), so it is retried until `maxReceiveCount` moves it to the DLQ. Leave headroom between `quota_mail_size` and
-  the largest message SES delivers. The contract tests (§10) pin this behaviour.
+  (reason `temp_reply`), so it is retried until `maxReceiveCount` moves it to the DLQ. Leave headroom between
+  `quota_mail_size` and the largest message SES delivers. The contract tests (§10) pin this behaviour.
 
 ### 3.6 Outcome and ordering
 
@@ -531,21 +531,21 @@ The object must outlive every retry and one redrive cycle.
 ### 3.11 Shutdown
 
 On SIGTERM the bridge stops receiving and finishes the message in flight within `SHUTDOWN_TIMEOUT` (default 25 s), then
-exits 0. Messages received in a batch but not yet started are made visible again at once; a `ReceiveMessage` in
-flight is abandoned, so any messages it would have returned stay hidden for one visibility timeout (finishing the long
-poll could take 20 s, longer than a short `SHUTDOWN_TIMEOUT`). Both still count as receives in
-`ApproximateReceiveCount`, so frequent restarts use up `maxReceiveCount` (§3.10). If the deadline hits before
-`.`, it drops the LMTP connection so nothing is committed, and doesn't delete the SQS message. After `.`, §3.6 step 2
-applies. SIGINT is handled the same way. A second signal ends the process at once, which is no worse than a crash
-(§3.6). A signal while start-up is still connecting to AWS exits 0, since nothing has been received. `terminationGracePeriodSeconds` must be greater than `SHUTDOWN_TIMEOUT` + `POST_DOT_TIMEOUT` + 5 s; the
-examples set 60 s (Kubernetes' default of 30 s is too short).
+exits 0. Messages received in a batch but not yet started are made visible again at once; a `ReceiveMessage` in flight
+is abandoned, so any messages it would have returned stay hidden for one visibility timeout (finishing the long poll
+could take 20 s, longer than a short `SHUTDOWN_TIMEOUT`). Both still count as receives in `ApproximateReceiveCount`, so
+frequent restarts use up `maxReceiveCount` (§3.10). If the deadline hits before `.`, it drops the LMTP connection so
+nothing is committed, and doesn't delete the SQS message. After `.`, §3.6 step 2 applies. SIGINT is handled the same
+way. A second signal ends the process at once, which is no worse than a crash (§3.6). A signal while start-up is still
+connecting to AWS exits 0, since nothing has been received. `terminationGracePeriodSeconds` must be greater than
+`SHUTDOWN_TIMEOUT` + `POST_DOT_TIMEOUT` + 5 s; the examples set 60 s (Kubernetes' default of 30 s is too short).
 
 ## 4. Configuration and deployment contract
 
 - Environment variables, plus a YAML file (`CONFIG_FILE`) for the mailbox map (§3.3). Every optional setting has a
-  documented default; `--help` prints them and `--check-config` validates them and the queues (§3.10), then exits. `internal/config` is the
-  single source of truth, and `docs/configuration.md` will be generated from it. Start-up reports every invalid
-  setting at once, by name, never quoting a value; the map file is cited by line (§9 case 32).
+  documented default; `--help` prints them and `--check-config` validates them and the queues (§3.10), then exits.
+  `internal/config` is the single source of truth, and `docs/configuration.md` will be generated from it. Start-up
+  reports every invalid setting at once, by name, never quoting a value; the map file is cited by line (§9 case 32).
 - An empty variable is the same as an unset one, for every setting. So an empty `S3_KEY_PREFIX` means no prefix
   check, which is available only for a rule with a prefix. Booleans are exactly `true` or `false`; durations are Go
   durations (`30s`, `15m`).
@@ -626,17 +626,16 @@ examples set 60 s (Kubernetes' default of 30 s is too short).
 - Every connection the bridge makes, to AWS and to LMTP, is **TLS 1.3 with ML-KEM hybrid key exchange only**, with
   no opt-out. Allowed groups: `X25519MLKEM768` (default), `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. Any other
   value in `LMTP_TLS_GROUPS` is a config error.
-- AWS clients (SQS, S3, STS and the SDK credential providers) use one custom HTTP transport configuration (the
-  SDK may use copies of it, which keep it), built so the SDK keeps its retries (except on `ReceiveMessage`, §3.1)
-  and timeouts. It offers only `X25519MLKEM768`: a probe on 2026-12-10 with Go 1.27 `crypto/tls` offering only
-  that group completed handshakes
-  with SQS, S3 and STS endpoints in two regions, each negotiating it. Container credentials (ECS, EKS Pod Identity) are given the same client explicitly, because the
-  SDK would otherwise build its own. The transport refuses plain HTTP before connecting, except to the link-local
-  credential endpoints named by IP address (`169.254.169.254`, `fd00:ec2::254`, `169.254.170.2`,
-  `169.254.170.23`, `fd00:ec2::23`), so an `http://` endpoint override or IMDS endpoint is a `tls_policy` error.
-  Those plain-HTTP credential requests never go through a proxy, so the credentials never leave the link.
-  `AWS_CA_BUNDLE` and the shared-config `ca_bundle` are rejected at start-up: the SDK would apply them to some
-  clients and not others. A private CA goes in `SSL_CERT_FILE`, which every client honours.
+- AWS clients (SQS, S3, STS and the SDK credential providers) use one custom HTTP transport configuration (the SDK may
+  use copies of it, which keep it), built so the SDK keeps its retries (except on `ReceiveMessage`, §3.1) and timeouts.
+  It offers only `X25519MLKEM768`: a probe on 2026-12-10 with Go 1.27 `crypto/tls` offering only that group completed
+  handshakes with SQS, S3 and STS endpoints in two regions, each negotiating it. Container credentials (ECS, EKS Pod
+  Identity) are given the same client explicitly, because the SDK would otherwise build its own. The transport refuses
+  plain HTTP before connecting, except to the link-local credential endpoints named by IP address (`169.254.169.254`,
+  `fd00:ec2::254`, `169.254.170.2`, `169.254.170.23`, `fd00:ec2::23`), so an `http://` endpoint override or IMDS
+  endpoint is a `tls_policy` error. Those plain-HTTP credential requests never go through a proxy, so the credentials
+  never leave the link. `AWS_CA_BUNDLE` and the shared-config `ca_bundle` are rejected at start-up: the SDK would apply
+  them to some clients and not others. A private CA goes in `SSL_CERT_FILE`, which every client honours.
 - The negotiated group is exported as a metric label, and the bridge **fails closed** if a non-PQ group is ever
   negotiated. A server or proxy without ML-KEM gets a `tls_policy` error. On the SQS or credential
   path this stops polling, so `/healthz` eventually fails. On S3 and on the LMTP side it doesn't, because polling
@@ -679,30 +678,29 @@ examples set 60 s (Kubernetes' default of 30 s is too short).
   reply parser drops text. A lint rule bans `fmt.Print*`, the `log` package and direct `slog` calls outside
   `internal/obs`.
 - `obs`'s logger takes no strings it hasn't checked, no errors and no arbitrary values: attributes are integers,
-  durations, times, flags and tokens (ASCII letters, digits, `.`, `_` and `-`, at most 128 bytes; anything else
-  is logged as `[invalid]`, so a value with `@`, a space, a slash or a colon can't get through). Parts of an
-  address (a local part, a domain, a mailbox name) still pass, so callers pass only IDs, codes and classes, and
-  the canary test below is what catches a token-shaped leak. Messages and keys are string literals: a test fails
-  any non-test direct conversion of something else to `obs.Msg` or `obs.Key`, and any alias, redefinition,
-  explicit type argument or pointer type that would hide one. Reviewers must reject what it can't see: an
-  inferred generic type argument, decoding or reflection into either type, and `unsafe`. A message with characters outside a small
-  set is logged as `[invalid]`, but that's only a backstop (reply text such as `550 5.1.1 ...` passes it).
-  `net/http`'s own error log, which can quote a request or a panic value, becomes one fixed line, at most once a
-  minute. Metric label values are tokens declared when the
-  metric is registered; an update with any other value is dropped and counted.
+  durations, times, flags and tokens (ASCII letters, digits, `.`, `_` and `-`, at most 128 bytes; anything else is
+  logged as `[invalid]`, so a value with `@`, a space, a slash or a colon can't get through). Parts of an address (a
+  local part, a domain, a mailbox name) still pass, so callers pass only IDs, codes and classes, and the canary test
+  below is what catches a token-shaped leak. Messages and keys are string literals: a test fails any non-test direct
+  conversion of something else to `obs.Msg` or `obs.Key`, and any alias, redefinition, explicit type argument or pointer
+  type that would hide one. Reviewers must reject what it can't see: an inferred generic type argument, decoding or
+  reflection into either type, and `unsafe`. A message with characters outside a small set is logged as `[invalid]`, but
+  that's only a backstop (reply text such as `550 5.1.1 ...` passes it). `net/http`'s own error log, which can quote a
+  request or a panic value, becomes one fixed line, at most once a minute. Metric label values are tokens declared when
+  the metric is registered; an update with any other value is dropped and counted.
 - The **canary test** runs the whole pipeline with distinctive addresses, subject and body, on every error path and
   at debug level, and asserts they appear nowhere in stdout, stderr, metrics, health output, DLQ attributes or
   tags, including in encoded forms. A positive control proves the canary would be caught.
 
 ### 5.3 Runtime surface
 
-- **Egress:** AWS endpoints and the LMTP server. **Ingress:** one HTTP port with `/metrics`, `/healthz` and
-  `/readyz`, GET (and HEAD) only (405; `OPTIONS *` gets 400), with read, write and idle timeouts, an 8 KiB
-  header limit (net/http allows 4 KiB more, then answers 431), at most 64 open connections and no request bodies
-  (413). The port must be reachable only by the probes and the metrics scraper (a NetworkPolicy in
-  Kubernetes): anyone who can reach it can hold all 64 connections and so fail the liveness probe. No pprof unless `DEBUG_PPROF` is set, and then only on a loopback listener, never the metrics port,
-  and only CPU and runtime profiles in pprof's binary format (no index page or text dumps). The pprof server
-  answers only a `Host` of `localhost` or a loopback IP (403 otherwise), against DNS rebinding.
+- **Egress:** AWS endpoints and the LMTP server. **Ingress:** one HTTP port with `/metrics`, `/healthz` and `/readyz`,
+  GET (and HEAD) only (405; `OPTIONS *` gets 400), with read, write and idle timeouts, an 8 KiB header limit (net/http
+  allows 4 KiB more, then answers 431), at most 64 open connections and no request bodies (413). The port must be
+  reachable only by the probes and the metrics scraper (a NetworkPolicy in Kubernetes): anyone who can reach it can hold
+  all 64 connections and so fail the liveness probe. No pprof unless `DEBUG_PPROF` is set, and then only on a loopback
+  listener, never the metrics port, and only CPU and runtime profiles in pprof's binary format (no index page or text
+  dumps). The pprof server answers only a `Host` of `localhost` or a loopback IP (403 otherwise), against DNS rebinding.
 - **Input validation:** an address that is empty, isn't valid UTF-8, or contains CR, LF, NUL or any other C0 or C1
   control character, DEL, `<`, `>`, non-ASCII space, or format (bidi, zero-width) or line and paragraph separator
   characters makes the whole notification `bad_notification`, whatever its length, and no bytes reach LMTP.
@@ -883,9 +881,10 @@ message of only such recipients completes.
   a per-test CA and PQ-only groups.
 - **Dovecot test profiles:** `default`, `rcptcheck`, `limits` and `tempfail`, each with a self-check: `doveconf`
   must show the profile's settings and the TLS settings. `internal/testutil/dovecot` runs Dovecot's own image,
-  pinned by digest only, since no upstream signature covers it (`SESLMTP_DOVECOT_IMAGE` replaces it), with a per-run CA and LMTPS limited to TLS 1.3 and `X25519MLKEM768`. The
-  container may hold `CAP_SYS_CHROOT`, which the image's service binaries carry as a file capability, and nothing
-  else. The contract tests live in `internal/lmtp` and run with the integration tests.
+  pinned by digest only, since no upstream signature covers it (`SESLMTP_DOVECOT_IMAGE` replaces it), with a per-run
+  CA and LMTPS limited to TLS 1.3 and `X25519MLKEM768`. The container may hold `CAP_SYS_CHROOT`, which the image's
+  service binaries carry as a file capability, and nothing else. The contract tests live in `internal/lmtp` and run
+  with the integration tests.
 - **PQ enforcement:** a unit test inspects the transport of every constructed SDK client and credential provider (SQS,
   S3, STS, web identity); the LMTP ClientHello is asserted to offer only TLS 1.3 and PQ groups; integration and e2e put
   a PQ-only proxy in front of the emulator, so any classical-capable path fails.
