@@ -165,6 +165,11 @@ linters:
       - path: ^internal/obs/
         linters: [forbidigo]
         text: "privacy:"
+      # The integration tests' container helper runs the podman or docker CLI with arguments the tests
+      # choose (design §10). Never in the binary: nothing outside tests imports internal/testutil.
+      - path: ^internal/testutil/container/
+        linters: [gosec]
+        text: G204
       # wrapcheck applies to the AWS and network adapters (design §11).
       - path-except: ^internal/(awsclient|objstore|queue|lmtp)/
         linters: [wrapcheck]
