@@ -296,10 +296,9 @@ func TestIntegrationHeartbeat(t *testing.T) {
 }
 
 // A redrive from the DLQ keeps bridge_redrive_by, which the next receive reads (design §3.9, §3.10). The
-// DLQ copy is received twice first, so the count after the move tells a reset (1) from a carried count (3);
-// it's logged for open question V16, because real AWS may differ from the emulator. The move names the
-// destination: a message sent to the DLQ, rather than moved there by a redrive policy, has no recorded
-// source queue.
+// DLQ copy is received twice first, so the count after the move tells a reset (1) from a carried count (3),
+// for open question V16; real AWS likely resets it. The move names the destination: AWS fails a redrive to
+// the original source with CouldNotDetermineMessageSource for a message sent to the DLQ with SendMessage.
 func TestIntegrationRedrive(t *testing.T) {
 	t.Parallel()
 	qs := emulatorQueues(t, 30*time.Second)

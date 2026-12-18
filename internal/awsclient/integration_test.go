@@ -76,7 +76,6 @@ func TestIntegrationWrongKey(t *testing.T) {
 	isolate(t)
 	t.Setenv("AWS_ENDPOINT_URL", e.URL)
 	t.Setenv("AWS_ACCESS_KEY_ID", e.AccessKeyID)
-	t.Setenv("AWS_SECRET_ACCESS_KEY", e.SecretAccessKey)
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "not-"+e.SecretAccessKey)
 	c, err := New(t.Context(), Options{Region: e.Region, RootCAs: e.RootCAs})
 	if err != nil {

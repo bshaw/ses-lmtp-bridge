@@ -472,8 +472,10 @@ the verdict's, and under `drop` they're dropped too. The virus verdict is applie
   own redrive moves it after `maxReceiveCount`.
 - A redriven message carrying `bridge_*` attributes is processed normally. Only `bridge_redrive_by` is read, for a
   warning metric once it has passed.
-- **Recovery:** fix the cause, then redrive with `StartMessageMoveTask` before `bridge_redrive_by`. The tags make
-  this safe: nobody is delivered twice.
+- **Recovery:** fix the cause, then redrive with `StartMessageMoveTask` before `bridge_redrive_by`, always with
+  `DestinationArn` set to the source queue's ARN. A redrive to the original source fails with
+  `CouldNotDetermineMessageSource` for messages sent to the DLQ with `SendMessage`, which is how the bridge sends
+  them. The tags make a redrive safe: nobody is delivered twice.
 
 **Reason codes:** `bad_notification`, `unsupported_notification`, `bad_object`, `object_missing`,
 `encrypted_object_unsupported`, `too_large`, `too_many_recipients`, `tag_capacity`, `config_conflict`,
@@ -956,13 +958,13 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   sender, so the message would be delivered with the wrong sender.
 - Whether to refuse `http://` proxies (§5.1). The CONNECT line and proxy credentials cross the network in clear,
   though AWS traffic stays inside TLS. Refusing them is stricter but breaks the common egress-proxy setup.
-- Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. If not, backoff after a redrive must
-  be computed differently. The AWS Emulator **carries it over**: a message received twice in the DLQ comes back
-  with a count of 3 (`TestIntegrationRedrive` asserts it). If real AWS does the same, a redriven message starts at
-  a high count, so its backoff starts near `BACKOFF_CAP` and it reaches `maxReceiveCount` sooner, possibly
-  straight back to the DLQ. Real AWS is unverified. Also unverified: whether a redrive with no `DestinationArn`
-  returns messages the bridge sent to the DLQ itself (they have no recorded source queue); §3.9's procedure
-  should name the destination until that's known.
+- Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. AWS says redriven messages "are
+  considered new messages", with a new message ID and enqueue time and a reset retention period, so a reset is
+  likely, but no AWS page says so for the count. The AWS Emulator **carries it over**: a message received twice in
+  the DLQ comes back with a count of 3 (`TestIntegrationRedrive` pins this), so the emulator probably differs from
+  AWS here. If real AWS carried it over too, a redriven message would start at a high count, so its backoff would
+  start near `BACKOFF_CAP` and it would reach `maxReceiveCount` sooner, possibly going straight back to the DLQ.
+  A check on real AWS settles it.
 - Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
   a personal-account repository, so the release flow needs another tag identity.
 - Whether release-please's commits are verified as the agent App.
