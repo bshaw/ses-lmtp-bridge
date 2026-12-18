@@ -883,7 +883,9 @@ message of only such recipients completes.
 - **No skipping:** `t.Skip` and `testing.Short` are banned by lint, and CI fails on any skipped test in
   `go test -json` output.
 - Test images are pinned by digest. The emulator image is built from AWS's GPG-signed package with the fingerprint
-  checked, and runs with telemetry off. Test configuration is copied into containers, never bind-mounted.
+  checked, published to GHCR and signed with cosign by the `testenv-images` workflow on `main`, and runs with
+  telemetry off. CI verifies that signature before the integration tests pull it. Test configuration is copied into
+  containers, never bind-mounted.
 - **Running integration tests:** they carry the `integration` build tag and need podman or docker, which
   `internal/testutil/container` drives through the CLI (`SESLMTP_CONTAINER_ENGINE` picks one). Containers publish
   on 127.0.0.1 only and are removed when the test ends. `internal/testutil/emulator` starts the emulator and its

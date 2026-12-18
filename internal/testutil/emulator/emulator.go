@@ -32,10 +32,11 @@ import (
 	"github.com/bshaw/ses-lmtp-bridge/internal/testutil/container"
 )
 
-// Image is the pinned emulator image. SESLMTP_EMULATOR_IMAGE overrides it, for example with a local
-// build of test/images/aws-emulator. Interim: this local tag becomes the GHCR digest that the
-// testenv-images workflow publishes, as design §10 requires.
-const Image = "localhost/seslmtp-testenv/aws-emulator:1.0.1312.1"
+// Image is the emulator image that the testenv-images workflow built from test/images/aws-emulator
+// and signed, pinned by digest (design §10). SESLMTP_EMULATOR_IMAGE overrides it, for example with
+// a local build.
+// It stays on one line: CI reads it to verify the image's signature.
+const Image = "ghcr.io/bshaw/ses-lmtp-bridge-testenv/aws-emulator:1.0.1312.1@sha256:805a5810b17afbd0d63df91c23a58f6687ba147466c1d58786350339d65b965c"
 
 const (
 	port = 9297
