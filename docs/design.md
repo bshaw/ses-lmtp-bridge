@@ -403,6 +403,11 @@ explicit and dependencies stay minimal.
   "exceeded storage allocation"), `550`, `551` and `553` to `RCPT` are `rcpt_rejected`, and any other `5xx` is
   `lmtp_rejected`. Reply **text** is discarded by the parser: Dovecot echoes addresses in it. Reply lines are capped
   in length (1,024 octets) and count (64 lines).
+- **Dovecot's size limit** (`quota_mail_size`, advertised as `SIZE`) applies to the stored message, which includes
+  the headers Dovecot adds on delivery. A message over the advertised size is refused locally (`too_large`), but one
+  that fits on the wire and grows past the limit when stored gets `451 4.2.0` after the `.`, a temporary failure
+  (reason `temp_reply`), so it is retried until `maxReceiveCount` moves it to the DLQ. Leave headroom between `quota_mail_size` and
+  the largest message SES delivers. The contract tests (§10) pin this behaviour.
 
 ### 3.6 Outcome and ordering
 
@@ -876,7 +881,11 @@ message of only such recipients completes.
 - **lmtpfake** is written here (no maintained LMTP fault-injection server exists). It is strict: it rejects bare CR
   or LF and unstuffed dots, asserts that received bytes never exceed the declared SIZE, and runs over TLS only with
   a per-test CA and PQ-only groups.
-- **Dovecot test profiles:** `default`, `rcptcheck`, `limits` and `tempfail`, each with a self-check.
+- **Dovecot test profiles:** `default`, `rcptcheck`, `limits` and `tempfail`, each with a self-check: `doveconf`
+  must show the profile's settings and the TLS settings. `internal/testutil/dovecot` runs Dovecot's own image,
+  pinned by digest only, since no upstream signature covers it (`SESLMTP_DOVECOT_IMAGE` replaces it), with a per-run CA and LMTPS limited to TLS 1.3 and `X25519MLKEM768`. The
+  container may hold `CAP_SYS_CHROOT`, which the image's service binaries carry as a file capability, and nothing
+  else. The contract tests live in `internal/lmtp` and run with the integration tests.
 - **PQ enforcement:** a unit test inspects the transport of every constructed SDK client and credential provider (SQS,
   S3, STS, web identity); the LMTP ClientHello is asserted to offer only TLS 1.3 and PQ groups; integration and e2e put
   a PQ-only proxy in front of the emulator, so any classical-capable path fails.

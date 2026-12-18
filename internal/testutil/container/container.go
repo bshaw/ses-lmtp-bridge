@@ -149,6 +149,16 @@ func (c *Container) ReadFile(path string) ([]byte, error) {
 	}
 }
 
+// Exec runs a command in the container, with stdin if it isn't nil, and returns its stdout. The error
+// carries stderr.
+func (c *Container) Exec(stdin io.Reader, args ...string) ([]byte, error) {
+	cmd := []string{"exec"}
+	if stdin != nil {
+		cmd = append(cmd, "--interactive")
+	}
+	return run(c.engine, stdin, append(append(cmd, c.id), args...)...)
+}
+
 // WaitFile polls ReadFile until the file exists and complete accepts its contents, or the timeout passes.
 // complete guards against reading a file while it is still being written; nil accepts any contents.
 func (c *Container) WaitFile(path string, timeout time.Duration, complete func([]byte) bool) []byte {
