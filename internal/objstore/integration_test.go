@@ -27,6 +27,13 @@ import (
 // so tests can run in parallel; awsclient's own integration tests cover the environment path.
 func emulatorStore(t *testing.T) (*objstore.Store, *s3.Client, string) {
 	t.Helper()
+	_, s, c, bucket := faultStore(t)
+	return s, c, bucket
+}
+
+// faultStore is emulatorStore with the emulator, for tests that inject faults at its proxy.
+func faultStore(t *testing.T) (*emulator.Emulator, *objstore.Store, *s3.Client, string) {
+	t.Helper()
 	e := emulator.Start(t)
 	c := s3.New(s3.Options{
 		Region: e.Region, BaseEndpoint: &e.URL, UsePathStyle: true,
@@ -37,7 +44,7 @@ func emulatorStore(t *testing.T) (*objstore.Store, *s3.Client, string) {
 	if _, err := c.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: aws.String(bucket)}); err != nil {
 		t.Fatalf("CreateBucket: %v", err)
 	}
-	return objstore.New(c), c, bucket
+	return e, objstore.New(c), c, bucket
 }
 
 func put(t *testing.T, c *s3.Client, in *s3.PutObjectInput) string {

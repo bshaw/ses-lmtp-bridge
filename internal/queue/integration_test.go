@@ -24,6 +24,7 @@ import (
 )
 
 type queues struct {
+	e                        *emulator.Emulator
 	c                        *sqs.Client
 	src, dlq, srcARN, dlqARN string
 	// extensions counts successful ChangeMessageVisibility calls made through the queue.
@@ -88,7 +89,7 @@ func emulatorQueues(t *testing.T, v time.Duration) queues {
 		t.Fatal(err)
 	}
 	return queues{
-		c: c, src: aws.ToString(src.QueueUrl), dlq: aws.ToString(dlq.QueueUrl), dlqARN: arn,
+		e: e, c: c, src: aws.ToString(src.QueueUrl), dlq: aws.ToString(dlq.QueueUrl), dlqARN: arn,
 		srcARN: srcAttrs.Attributes[string(types.QueueAttributeNameQueueArn)], extensions: &atomic.Int32{},
 	}
 }
