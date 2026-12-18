@@ -55,6 +55,7 @@ linters:
             - "!**/internal/awsclient/*.go"
             - "!**/internal/objstore/*.go"
             - "!**/internal/queue/*.go"
+            - "!**/test/e2e/*.go"
           allow:
             - $gostd
             # Exact module path and its packages: a bare prefix would also allow ses-lmtp-bridge-*.
@@ -73,6 +74,17 @@ linters:
         aws:
           list-mode: strict
           files: ["**/internal/awsclient/*.go", "**/internal/objstore/*.go", "**/internal/queue/*.go"]
+          allow:
+            - $gostd
+            - github.com/bshaw/ses-lmtp-bridge$
+            - github.com/bshaw/ses-lmtp-bridge/
+            - github.com/aws/aws-sdk-go-v2/
+            - github.com/aws/smithy-go$
+            - github.com/aws/smithy-go/
+        # The end-to-end tests (design §10) drive SQS, S3 and SNS as SES would; they build no binary.
+        e2e:
+          list-mode: strict
+          files: ["**/test/e2e/*.go"]
           allow:
             - $gostd
             - github.com/bshaw/ses-lmtp-bridge$
