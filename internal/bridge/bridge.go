@@ -85,6 +85,10 @@ type Config struct {
 	// RecordTimeout bounds recording the outcome and settling the message, on a context detached from the
 	// handler's (design §3.6 step 2): POST_DOT_TIMEOUT less the LMTP client's own post-"." reply timeout.
 	RecordTimeout time.Duration
+	// RedriveWindow is S3_LIFECYCLE_DAYS less the retry horizon H and 2 days (queue.Report.RedriveWindow):
+	// a message the bridge sends to the DLQ carries bridge_redrive_by = mail.timestamp + RedriveWindow
+	// (design §3.10).
+	RedriveWindow time.Duration
 
 	Metrics *Metrics
 	Log     *obs.Logger
@@ -107,7 +111,7 @@ type Bridge struct {
 func New(cfg Config) (*Bridge, error) {
 	if cfg.Objects == nil || cfg.LMTP == nil || cfg.Map == nil || cfg.Metrics == nil ||
 		cfg.Completion == 0 || cfg.Virus == 0 || cfg.Spam == 0 ||
-		cfg.MaxMessageBytes <= 0 || cfg.LRUSize <= 0 || cfg.RecordTimeout <= 0 {
+		cfg.MaxMessageBytes <= 0 || cfg.LRUSize <= 0 || cfg.RecordTimeout <= 0 || cfg.RedriveWindow <= 0 {
 		return nil, ErrConfig
 	}
 	now := cfg.Now
@@ -145,12 +149,13 @@ type attempt struct {
 	m   Message
 	log *obs.Logger
 
-	n      sesnotify.Notification
-	ref    objstore.Ref
-	h8     string
-	states []state
-	why    []string // the reason of each statePerm index
-	etag   string   // from the GetObject or HeadObject read made before the final tag read
+	n        sesnotify.Notification
+	received time.Time // mail.timestamp, also of a rejected notification; zero when unknown
+	ref      objstore.Ref
+	h8       string
+	states   []state
+	why      []string // the reason of each statePerm index
+	etag     string   // from the GetObject or HeadObject read made before the final tag read
 }
 
 // arrival records the message's age, receive count and redrive deadline.
@@ -179,6 +184,7 @@ func (a *attempt) run(ctx context.Context) {
 		e := queue.DLQEntry{Reason: sesnotify.ReasonBadNotification.String()}
 		if pe, ok := errors.AsType[*sesnotify.Error](err); ok {
 			e.Reason, e.SESMessageID = pe.Reason.String(), pe.SESMessageID
+			a.received = pe.Received
 		}
 		a.log.Warn(ctx, "notification rejected", obs.Token("reason", e.Reason),
 			obs.Token("ses_message_id", e.SESMessageID))
@@ -195,6 +201,7 @@ func (a *attempt) run(ctx context.Context) {
 		return
 	}
 	a.n = parsed.Notification
+	a.received = a.n.Received
 	a.log = a.log.With(obs.Token("ses_message_id", a.n.SESMessageID))
 	a.ref = objstore.Ref{Bucket: a.n.Bucket, Key: a.n.Key}
 	a.h8 = a.n.Digest()
@@ -695,6 +702,7 @@ func (a *attempt) deadLetter(ctx context.Context, e queue.DLQEntry) {
 // deadLetterCtx sends the message to the DLQ, then deletes it from the source queue (design §3.9). A
 // remainder already sent for this same SQS message isn't sent again. A failed send is temporary.
 func (a *attempt) deadLetterCtx(ctx context.Context, e queue.DLQEntry) {
+	e.RedriveBy = a.redriveBy()
 	known := a.ref != objstore.Ref{}
 	if mem, ok := a.b.memory.get(a.ref); !known || !ok || mem.dlqSent != a.m.ID {
 		if err := a.m.Settle.SendToDLQ(ctx, e); err != nil {
@@ -712,6 +720,21 @@ func (a *attempt) deadLetterCtx(ctx context.Context, e queue.DLQEntry) {
 	if a.deleteMessage(ctx) {
 		a.b.cfg.Metrics.finished.Inc(outcomeDeadLettered)
 	}
+}
+
+// redriveBy is the bridge_redrive_by deadline (design §3.10): mail.timestamp plus RedriveWindow, so the
+// object outlives the redrive by H and 2 days. A timestamp later than now is taken as now, since SES can't have
+// received the mail after the bridge read its notification; that keeps a skewed or forged value from pushing
+// the deadline past the object's expiry. Without a timestamp the attribute is left out.
+func (a *attempt) redriveBy() time.Time {
+	if a.received.IsZero() {
+		return time.Time{}
+	}
+	t := a.received
+	if now := a.b.now(); t.After(now) {
+		t = now
+	}
+	return t.Add(a.b.cfg.RedriveWindow)
 }
 
 // release makes the message visible again after a backoff (design §3.1).

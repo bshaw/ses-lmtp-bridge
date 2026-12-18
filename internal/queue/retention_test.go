@@ -332,6 +332,9 @@ func TestEvaluateReport(t *testing.T) {
 	if want := 30*day + 300000*time.Second; rep.Minimum != want {
 		t.Errorf("Minimum = %v, want %v", rep.Minimum, want)
 	}
+	if want := 43*day - 300000*time.Second; rep.RedriveWindow != want {
+		t.Errorf("RedriveWindow = %v, want %v", rep.RedriveWindow, want)
+	}
 	// The backoff cap counts: the default 15-minute cap makes H ≈ 10.4 days and the minimum ≈ 40.4 days,
 	// which 45 still covers; 40 days doesn't.
 	rep = readRetention(t, goodQueues()).Evaluate(15*time.Minute, 45)
@@ -345,8 +348,14 @@ func TestEvaluateReport(t *testing.T) {
 	// A failed policy leaves H unknown.
 	a := goodQueues()
 	delete(a.byURL[queueURL], "RedrivePolicy")
-	if rep := readRetention(t, a).Evaluate(5*time.Minute, 45); rep.Horizon != 0 || rep.Minimum != 0 || rep.Warned != nil {
+	if rep := readRetention(t, a).Evaluate(5*time.Minute, 45); rep.Horizon != 0 || rep.Minimum != 0 || rep.RedriveWindow != 0 ||
+		rep.Warned != nil {
 		t.Errorf("report without a policy = %+v", rep)
+	}
+	// A lifecycle that leaves no window fails CheckLifecycle; the window is zero, not negative.
+	if rep := readRetention(t, goodQueues()).Evaluate(5*time.Minute, 1); rep.RedriveWindow != 0 ||
+		!slices.Contains(rep.Failed, queue.CheckLifecycle) {
+		t.Errorf("report at 1 day = %+v", rep)
 	}
 	if got := queue.Warnings(); !slices.Equal(got, []queue.Warning{queue.WarnLifecycleMinimum, queue.WarnDLQRetentionMaximum}) {
 		t.Errorf("Warnings = %v", got)

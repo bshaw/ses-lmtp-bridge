@@ -510,9 +510,13 @@ The object must outlive every retry and one redrive cycle.
   (labelled by check), if `S3_LIFECYCLE_DAYS` is below the full minimum above or DLQ retention is below the 14-day
   maximum. Each failed or warned check is logged under a fixed check name, never with a queue's URL or ARN. So
   `--check-config` needs AWS credentials and network access, like start-up; it receives nothing.
-- `bridge_redrive_by` = `mail.timestamp` + lifecycle − H − 2 days. Messages moved automatically by SQS carry no
-  such attribute; their deadline is the DLQ's own expiry, which the start-up checks keep before the object's
-  expiry.
+- `bridge_redrive_by` = `mail.timestamp` + lifecycle − H − 2 days, on every message the bridge sends to the DLQ,
+  a rejected notification's included when it decoded. A redrive that starts by then leaves the object H + 2 days,
+  enough for every retry. `mail.timestamp` only sets this deadline, so it's read leniently: a missing value, or
+  one that isn't an RFC 3339 string or falls before year 1, leaves the attribute out rather than failing the
+  message, and one later than the bridge's clock counts as the clock, so a skewed or forged value can't push the
+  deadline past the object's expiry. Messages moved automatically by SQS carry no such attribute; their deadline
+  is the DLQ's own expiry, which the start-up checks keep before the object's expiry.
 - **Worked example:** visibility 5 min, `BACKOFF_CAP` 5 min, `maxReceiveCount` 1000 → H ≈ 3.5 days; with 14-day
   source and DLQ retention the minimum is ≈ 33.5 days, so 45 days is a sensible lifecycle. With the default 15-min
   cap, H ≈ 10.4 days and the minimum ≈ 40.4 days.

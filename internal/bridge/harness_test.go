@@ -31,9 +31,14 @@ const (
 	testID     = "d6iitobk75ur44p8kdnnp7g2n800"
 	testSQSID  = "5fea7756-0ea4-451a-a703-a558b933e274"
 	testETag   = `"0123456789abcdef"`
+	// testWindow is the redrive window of design §3.10's worked example: 45 days less H ≈ 3.5 days and 2 days.
+	testWindow = 43*24*time.Hour - 300000*time.Second
 	// testBody is a message whose bytes must never reach a log or metric.
 	testBody = "From: sender@example.net\r\nSubject: canary-subject\r\n\r\ncanary-body\r\n"
 )
+
+// testReceived is the notifications' mail.timestamp, a minute before the env's clock.
+var testReceived = time.Date(2026, 12, 14, 11, 59, 0, 0, time.UTC)
 
 // canaries are strings from addresses, headers and the body that no log line or metric may contain.
 var canaries = []string{"@", "example.com", "example.net", "alice", "bob", "carol", "canary", "sender"}
@@ -311,12 +316,16 @@ func (s *fakeSettler) dlq() []queue.DLQEntry {
 	return slices.Clone(s.entries)
 }
 
+// noTimestamp, as note.received, leaves mail.timestamp out.
+const noTimestamp = "none"
+
 // note describes a notification.
 type note struct {
 	rcpts        []string
 	virus, spam  string
 	sender       string
 	raw          string // replaces the whole body
+	received     any    // mail.timestamp: nil means testReceived, noTimestamp leaves it out
 	noRecipients bool
 }
 
@@ -342,6 +351,13 @@ func (n note) body(t *testing.T) string {
 		}
 		return map[string]string{"status": s}
 	}
+	mail := map[string]any{"source": sender, "messageId": testID, "timestamp": n.received}
+	switch n.received {
+	case nil:
+		mail["timestamp"] = testReceived.Format(time.RFC3339)
+	case noTimestamp:
+		delete(mail, "timestamp")
+	}
 	b, err := json.Marshal(map[string]any{
 		"notificationType": "Received",
 		"receipt": map[string]any{
@@ -353,7 +369,7 @@ func (n note) body(t *testing.T) string {
 				"bucketName": testBucket, "objectKey": testID,
 			},
 		},
-		"mail": map[string]any{"source": sender, "messageId": testID},
+		"mail": mail,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -421,7 +437,7 @@ func newEnv(t *testing.T, edit ...func(e *env)) *env {
 	e.cfg = Config{
 		Objects: e.obj, LMTP: e.lm,
 		Completion: config.Delete, Virus: config.DeadLetter, Spam: config.Deliver,
-		MaxMessageBytes: 48 << 20, LRUSize: 100, RecordTimeout: 10 * time.Second,
+		MaxMessageBytes: 48 << 20, LRUSize: 100, RecordTimeout: 10 * time.Second, RedriveWindow: testWindow,
 		Metrics: NewMetrics(e.reg), Log: obs.NewLogger(e.logs, config.LevelDebug),
 		Now: func() time.Time { return e.now },
 	}

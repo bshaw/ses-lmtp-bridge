@@ -122,7 +122,7 @@ func serve(ctx context.Context, cfg *config.Config, e env) int {
 		return exitError
 	}
 	reportRetention(ctx, log, be.retention, m.retentionWarning)
-	b, err := newBridge(cfg, client, be.objects, reg, log)
+	b, err := newBridge(cfg, client, be, reg, log)
 	if err != nil {
 		log.Error(ctx, "can't start the bridge")
 		return exitError
@@ -195,15 +195,16 @@ func serve(ctx context.Context, cfg *config.Config, e env) int {
 
 // newBridge builds the bridge.
 func newBridge(
-	cfg *config.Config, client bridge.Deliverer, objects bridge.Objects, reg *obs.Registry, log *obs.Logger,
+	cfg *config.Config, client bridge.Deliverer, be backend, reg *obs.Registry, log *obs.Logger,
 ) (*bridge.Bridge, error) {
 	return bridge.New(bridge.Config{
-		Objects: objects, LMTP: client, Map: cfg.Map,
+		Objects: be.objects, LMTP: client, Map: cfg.Map,
 		Filter: cfg.Filter, Completion: cfg.Completion, Virus: cfg.Virus, Spam: cfg.Spam,
 		TraceHeader: cfg.TraceHeader, MaxMessageBytes: cfg.MaxMessageBytes, LRUSize: cfg.LRUSize,
 		// The LMTP client's own reply timeout is the first part of POST_DOT_TIMEOUT; the rest records the
 		// results (design §3.6 step 2). config keeps the client's part at most half.
 		RecordTimeout: cfg.PostDotTimeout - cfg.LMTP.PostDotTimeout,
+		RedriveWindow: be.retention.RedriveWindow,
 		Metrics:       bridge.NewMetrics(reg),
 		Log:           log,
 	})

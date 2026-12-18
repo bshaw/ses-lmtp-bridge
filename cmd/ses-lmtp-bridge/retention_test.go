@@ -15,8 +15,12 @@ import (
 	"github.com/bshaw/ses-lmtp-bridge/internal/testutil/lmtpfake"
 )
 
-// passingReport is design §3.10's worked example: H ≈ 3.5 days, minimum ≈ 33.5 days.
-var passingReport = queue.Report{Horizon: 300000 * time.Second, Minimum: 30*24*time.Hour + 300000*time.Second}
+// passingReport is design §3.10's worked example: H ≈ 3.5 days, minimum ≈ 33.5 days, and with a 45-day
+// lifecycle a redrive window of 45 days − H − 2 days.
+var passingReport = queue.Report{
+	Horizon: 300000 * time.Second, Minimum: 30*24*time.Hour + 300000*time.Second,
+	RedriveWindow: 43*24*time.Hour - 300000*time.Second,
+}
 
 // openWith is an opener that returns be or err, and records that it was called.
 func openWith(be backend, err error, called *bool) opener {

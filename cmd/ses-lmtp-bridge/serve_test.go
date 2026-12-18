@@ -111,6 +111,7 @@ func (f *fakeSource) Alive() time.Time { return time.Now() }
 type settler struct {
 	mu  sync.Mutex
 	ops []string
+	dlq []queue.DLQEntry
 }
 
 func (s *settler) add(op string) {
@@ -127,8 +128,11 @@ func (s *settler) list() []string {
 
 func (s *settler) Delete(context.Context) error  { s.add("delete"); return nil }
 func (s *settler) Release(context.Context) error { s.add("release"); return nil }
-func (s *settler) SendToDLQ(context.Context, queue.DLQEntry) error {
+func (s *settler) SendToDLQ(_ context.Context, e queue.DLQEntry) error {
 	s.add("dlq")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dlq = append(s.dlq, e)
 	return nil
 }
 
@@ -191,13 +195,16 @@ func notification(t *testing.T) string {
 				"bucketName": "example-inbound-mail", "objectKey": testID,
 			},
 		},
-		"mail": map[string]any{"source": "sender@example.net", "messageId": testID},
+		"mail": map[string]any{"source": "sender@example.net", "messageId": testID, "timestamp": testReceived.Format(time.RFC3339)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(b)
 }
+
+// testReceived is the notification's mail.timestamp, well before any test runs.
+var testReceived = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 // syncBuffer is a log sink safe for concurrent writes.
 type syncBuffer struct {
@@ -791,6 +798,20 @@ func TestServeBridgeError(t *testing.T) {
 	}
 }
 
+// TestServeNoRedriveWindow checks that a report without a redrive window stops start-up: the bridge can't set
+// bridge_redrive_by without one (design §3.10).
+func TestServeNoRedriveWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, lmtpfake.Script{}, nil)
+	h.retention.RedriveWindow = 0
+	if c := serve(t.Context(), h.cfg, h.env()); c != exitError {
+		t.Errorf("exit code = %d, want %d", c, exitError)
+	}
+	if want := `"msg":"can't start the bridge"`; !strings.Contains(h.logs.String(), want) {
+		t.Errorf("logs = %s, want %s", h.logs.String(), want)
+	}
+}
+
 // TestServeSignalDuringOpen checks that a signal while connecting to AWS exits 0, not as a failure.
 func TestServeSignalDuringOpen(t *testing.T) {
 	t.Parallel()
@@ -827,6 +848,12 @@ func TestServeRejectedReply(t *testing.T) {
 	}
 	if got := h.set.list(); !slices.Equal(got, []string{"dlq", "delete"}) {
 		t.Errorf("settled %v, want [dlq delete]", got)
+	}
+	// The redrive window comes from the retention report (design §3.10).
+	h.set.mu.Lock()
+	defer h.set.mu.Unlock()
+	if want := testReceived.Add(passingReport.RedriveWindow); len(h.set.dlq) != 1 || !h.set.dlq[0].RedriveBy.Equal(want) {
+		t.Errorf("DLQ %+v, want RedriveBy %v", h.set.dlq, want)
 	}
 	h.checkLogs()
 }

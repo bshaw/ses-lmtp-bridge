@@ -161,6 +161,9 @@ type Report struct {
 	// Horizon is the retry horizon H; Minimum the lifecycle the full invariant asks for. Both are zero when the
 	// redrive policy or visibility timeout fails, since H can't be computed without them.
 	Horizon, Minimum time.Duration
+	// RedriveWindow is the lifecycle less H and RetentionMargin: bridge_redrive_by is mail.timestamp plus this
+	// (design §3.10). It's zero when any check fails; a passing report's window is at least 2 days.
+	RedriveWindow time.Duration
 	// Failed are the checks that fail start-up; Warned those that only warn.
 	Failed []Check
 	Warned []Warning
@@ -198,6 +201,10 @@ func (r Retention) Evaluate(backoffCap time.Duration, lifecycleDays int) Report 
 	}
 	if r.DLQRetention < maxRetention {
 		rep.Warned = append(rep.Warned, WarnDLQRetentionMaximum)
+	}
+	if len(rep.Failed) == 0 {
+		// The checks bound H, so this can't overflow.
+		rep.RedriveWindow = lifecycle - RetentionMargin - rep.Horizon
 	}
 	return rep
 }

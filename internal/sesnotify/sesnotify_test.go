@@ -12,12 +12,16 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bshaw/ses-lmtp-bridge/internal/address"
 )
 
 const fixtureID = "d6iitobk75ur44p8kdnnp7g2n800"
+
+// fixtureReceived is the fixtures' mail.timestamp.
+var fixtureReceived = time.Date(2026, 12, 13, 9, 15, 2, 104e6, time.UTC)
 
 func readFixture(t *testing.T, name string) string {
 	t.Helper()
@@ -110,7 +114,7 @@ func sameAddress(a, b address.Address) bool {
 
 func sameNotification(a, b Notification) bool {
 	if a.SESMessageID != b.SESMessageID || a.Bucket != b.Bucket || a.Key != b.Key || a.TopicARN != b.TopicARN ||
-		a.Spam != b.Spam || a.Virus != b.Virus || !sameAddress(a.Sender, b.Sender) ||
+		a.Spam != b.Spam || a.Virus != b.Virus || !a.Received.Equal(b.Received) || !sameAddress(a.Sender, b.Sender) ||
 		len(a.Recipients) != len(b.Recipients) {
 		return false
 	}
@@ -159,6 +163,9 @@ func checkFixture(t *testing.T, n Notification) {
 	}
 	if n.Spam != VerdictPass || n.Virus != VerdictPass {
 		t.Errorf("verdicts = %v %v", n.Spam, n.Virus)
+	}
+	if !n.Received.Equal(fixtureReceived) {
+		t.Errorf("Received = %v", n.Received)
 	}
 	if !is(t, n.Sender, "sender@example.net") {
 		t.Error("sender mismatch")
@@ -212,6 +219,41 @@ func TestParseSender(t *testing.T) {
 			s := m.Notification.Sender
 			if s.IsNull() != tt.null || (!tt.null && !is(t, s, tt.wire)) {
 				t.Errorf("sender: null=%v", s.IsNull())
+			}
+		})
+	}
+}
+
+// mail.timestamp only sets the DLQ deadline (design §3.10), so a value the bridge can't read is the zero time,
+// never a failure.
+func TestParseTimestamp(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		v    any
+		want time.Time
+	}{
+		{name: "offset", v: "2026-12-13T10:15:02+01:00", want: time.Date(2026, 12, 13, 9, 15, 2, 0, time.UTC)},
+		{name: "missing", v: del},
+		{name: "null", v: nil},
+		{name: "number", v: 1765617302104},
+		{name: "object", v: map[string]any{"t": "2026-12-13T09:15:02Z"}},
+		{name: "empty", v: ""},
+		{name: "no zone", v: "2026-12-13T09:15:02"},
+		{name: "space", v: "2026-12-13 09:15:02Z"},
+		{name: "words", v: "yesterday"},
+		{name: "before year 1", v: "0000-01-01T00:00:00+14:00"},
+		{name: "year 1", v: "0001-01-01T00:00:00Z", want: time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := parseBoth(t, mutate(t, map[string]any{"mail.timestamp": tt.v}), Filter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := m.Notification.Received; !got.Equal(tt.want) || got.IsZero() != tt.want.IsZero() {
+				t.Errorf("Received = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -430,6 +472,12 @@ func TestParseInvalid(t *testing.T) {
 		{name: "lone surrogate escape", body: strings.Replace(raw, `"Fixture"`, `"Fi\ud800xture"`, 1), reason: ReasonBadNotification},
 		{name: "duplicate member", body: strings.Replace(raw, `"notificationType": "Received",`, `"notificationType": "Received", "notificationType": "Received",`, 1), reason: ReasonBadNotification},
 		{name: "duplicate nested member", body: strings.Replace(raw, `"recipients": [`, `"recipients": ["mallory@example.com"], "recipients": [`, 1), reason: ReasonBadNotification},
+		// mail.timestamp is read leniently, but its value is still decoded strictly.
+		{name: "duplicate member in timestamp", body: strings.Replace(raw, `"timestamp": "2026-12-13T09:15:02.104Z",
+    "source"`, `"timestamp": {"a": 1, "a": 2},
+    "source"`, 1), reason: ReasonBadNotification},
+		{name: "invalid UTF-8 in timestamp", body: strings.Replace(raw, `"timestamp": "2026-12-13T09:15:02.104Z",
+    "source"`, "\"timestamp\": \"2026-12-13T09:15:02\xffZ\",\n    \"source\"", 1), reason: ReasonBadNotification},
 		{name: "duplicate unknown member", body: strings.Replace(raw, `"subject": "Fixture"`, `"subject": "Fixture", "subject": "x"`, 1), reason: ReasonBadNotification},
 		{name: "envelope duplicate Type", body: envReplace(`"Type": "SubscriptionConfirmation", "Type": "Notification",`), reason: ReasonBadNotification},
 		{name: "envelope duplicate Message", body: envReplace(`"Type": "Notification", "Message": "{}",`), reason: ReasonBadNotification},
@@ -719,7 +767,22 @@ func TestErrorSESMessageID(t *testing.T) {
 			if e.SESMessageID != tt.want {
 				t.Errorf("SESMessageID = %q, want %q", e.SESMessageID, tt.want)
 			}
+			// Every case decodes, so the timestamp is kept whether or not the message ID is valid.
+			if !e.Received.Equal(fixtureReceived) {
+				t.Errorf("Received = %v", e.Received)
+			}
 		})
+	}
+}
+
+// An error before the notification decodes has no timestamp.
+func TestErrorReceivedUndecoded(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{"notificationType":"Received","mail":{"timestamp":"2026-12-13T09:15:02Z"}`, `[]`} {
+		_, err := Parse(body, Filter{})
+		if e, ok := errors.AsType[*Error](err); !ok || !e.Received.IsZero() {
+			t.Errorf("Parse(%q) = %v", body, err)
+		}
 	}
 }
 
@@ -730,6 +793,9 @@ func TestErrorSESMessageIDEnvelopeTopic(t *testing.T) {
 	checkReason(t, err, ReasonUnsupportedNotification)
 	if idOf(err) != fixtureID {
 		t.Errorf("SESMessageID = %q", idOf(err))
+	}
+	if e, ok := errors.AsType[*Error](err); !ok || !e.Received.Equal(fixtureReceived) {
+		t.Errorf("Received = %v", err)
 	}
 }
 

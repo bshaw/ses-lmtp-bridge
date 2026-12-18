@@ -13,8 +13,10 @@
 package sesnotify
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -70,6 +72,8 @@ type Notification struct {
 	// Spam and Virus are the receipt verdicts (design §3.8).
 	Spam  Verdict
 	Virus Verdict
+	// Received is mail.timestamp, or the zero time when it's missing or isn't an RFC 3339 string (design §3.10).
+	Received time.Time
 	// digest returns h8. It sits behind a func so fmt can't print it (design §5.2: h8 is never logged).
 	digest func() string
 }
@@ -183,8 +187,11 @@ type Error struct {
 	// SESMessageID is mail.messageId when it was valid before the failure, else empty. It's safe to log and fills
 	// the bridge_ses_message_id DLQ attribute (design §3.9).
 	SESMessageID string
-	msg          string
-	err          error
+	// Received is mail.timestamp when the notification decoded and had a readable one, else the zero time; it
+	// sets the bridge_redrive_by DLQ attribute (design §3.10).
+	Received time.Time
+	msg      string
+	err      error
 }
 
 func (e *Error) Error() string {
@@ -212,8 +219,9 @@ type envelope struct {
 type notification struct {
 	NotificationType *string `json:"notificationType"`
 	Mail             struct {
-		Source    *string `json:"source"`
-		MessageID string  `json:"messageId"`
+		Source    *string        `json:"source"`
+		MessageID string         `json:"messageId"`
+		Timestamp jsontext.Value `json:"timestamp"`
 	} `json:"mail"`
 	Receipt struct {
 		Recipients   []string `json:"recipients"`
@@ -271,7 +279,7 @@ func parseEnvelope(env envelope, f Filter) (Message, error) {
 	}
 	if f.TopicARN != "" && env.TopicARN != f.TopicARN {
 		e := unsupported("SNS topic isn't the expected one")
-		e.SESMessageID = m.Notification.SESMessageID
+		e.SESMessageID, e.Received = m.Notification.SESMessageID, m.Notification.Received
 		return Message{}, e
 	}
 	return m, nil
@@ -288,6 +296,7 @@ func parseNotification(s string, f Filter) (Message, error) {
 		if validMessageID(n.Mail.MessageID) {
 			e.SESMessageID = n.Mail.MessageID
 		}
+		e.Received = timestamp(n.Mail.Timestamp)
 		return Message{}, e
 	}
 	return Message{Kind: KindNotification, Notification: out}, nil
@@ -322,6 +331,7 @@ func notificationFields(n notification, f Filter) (Notification, *Error) {
 		TopicARN:     a.TopicARN,
 		Spam:         parseVerdict(n.Receipt.SpamVerdict),
 		Virus:        parseVerdict(n.Receipt.VirusVerdict),
+		Received:     timestamp(n.Mail.Timestamp),
 	}
 	if e := checkAction(a, f); e != nil {
 		return Notification{}, e
@@ -424,6 +434,21 @@ func recipients(raw []string) ([]Recipient, *Error) {
 		out[i] = Recipient{addr: a, err: err}
 	}
 	return out, nil
+}
+
+// timestamp reads mail.timestamp leniently: it only sets a DLQ deadline, so a missing, non-string or
+// unparseable value is the zero time rather than a failure.
+func timestamp(raw jsontext.Value) time.Time {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	// Year 0000 with a positive offset parses, but falls before year 1 in UTC, which RFC 3339 can't write back.
+	if err != nil || t.UTC().Year() < 1 {
+		return time.Time{}
+	}
+	return t
 }
 
 func parseVerdict(v verdict) Verdict {

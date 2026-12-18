@@ -27,7 +27,7 @@ func wantDLQ(t *testing.T, s *fakeSettler, reason string, indices ...int) {
 	t.Helper()
 	got := s.dlq()
 	if len(got) != 1 || got[0].Reason != reason || !slices.Equal(got[0].FailedIndices, indices) ||
-		got[0].SESMessageID != testID {
+		got[0].SESMessageID != testID || !got[0].RedriveBy.Equal(testReceived.Add(testWindow)) {
 		t.Errorf("DLQ entries %+v, want one with reason %s, indices %v", got, reason, indices)
 	}
 }
@@ -289,6 +289,36 @@ func TestBadNotification(t *testing.T) {
 			got := s.dlq()
 			if len(got) != 1 || got[0].Reason != tc.reason || got[0].SESMessageID != tc.id {
 				t.Errorf("DLQ %+v", got)
+			}
+		})
+	}
+}
+
+// Every DLQ send carries bridge_redrive_by = mail.timestamp + RedriveWindow (design §3.10), a rejected
+// notification's too when it decoded. A timestamp after the clock counts as the clock; none leaves it out.
+func TestRedriveBy(t *testing.T) {
+	t.Parallel()
+	want := testReceived.Add(testWindow)
+	for _, tc := range []struct {
+		name string
+		body string
+		want time.Time
+	}{
+		{"virus", note{virus: "FAIL"}.body(t), want},
+		{"bad notification", note{noRecipients: true}.body(t), want},
+		{"unsupported", strings.Replace(note{}.body(t), `"Received"`, `"Bounce"`, 1), want},
+		{"undecoded", "{", time.Time{}},
+		{"no timestamp", note{virus: "FAIL", received: noTimestamp}.body(t), time.Time{}},
+		{"unreadable timestamp", note{virus: "FAIL", received: 1}.body(t), time.Time{}},
+		{"offset", note{virus: "FAIL", received: "2026-12-14T12:59:00+01:00"}.body(t), want},
+		{"future", note{virus: "FAIL", received: "2026-12-15T00:00:00Z"}.body(t), time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC).Add(testWindow)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			got := e.handle(tc.body).dlq()
+			if len(got) != 1 || !got[0].RedriveBy.Equal(tc.want) || got[0].RedriveBy.IsZero() != tc.want.IsZero() {
+				t.Errorf("DLQ %+v, want RedriveBy %v", got, tc.want)
 			}
 		})
 	}
@@ -730,6 +760,11 @@ func TestNewAndFromQueue(t *testing.T) {
 	bad.LRUSize = 0
 	if _, err := New(bad); !errors.Is(err, ErrConfig) {
 		t.Errorf("New = %v", err)
+	}
+	bad = e.cfg
+	bad.RedriveWindow = 0
+	if _, err := New(bad); !errors.Is(err, ErrConfig) {
+		t.Errorf("New without a redrive window = %v", err)
 	}
 	ok := e.cfg
 	ok.Now = nil
