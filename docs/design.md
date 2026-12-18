@@ -884,8 +884,8 @@ message of only such recipients completes.
   `go test -json` output.
 - Test images are pinned by digest. The emulator image is built from AWS's GPG-signed package with the fingerprint
   checked, published to GHCR and signed with cosign by the `testenv-images` workflow on `main`, and runs with
-  telemetry off. CI verifies that signature before the integration tests pull it. Test configuration is copied into
-  containers, never bind-mounted.
+  telemetry off. CI fails if the digest pinned in `internal/testutil/emulator` lacks that signature (a check on where
+  the pin came from, not a sandbox for PR code). Test configuration is copied into containers, never bind-mounted.
 - **Running integration tests:** they carry the `integration` build tag and need podman or docker, which
   `internal/testutil/container` drives through the CLI (`SESLMTP_CONTAINER_ENGINE` picks one). Containers publish
   on 127.0.0.1 only and are removed when the test ends. `internal/testutil/emulator` starts the emulator and its
