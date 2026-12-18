@@ -5,6 +5,8 @@ package awsclient
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -30,7 +32,7 @@ const (
 	ClassThrottle               // throttled; back off
 	ClassServer                 // an AWS 5xx
 	ClassClient                 // any other 4xx; see Code
-	ClassNetwork                // no HTTP response: DNS, connection, TLS or a deadline
+	ClassNetwork                // no complete HTTP response: DNS, connection, TLS, a deadline or a cut-off body
 )
 
 var classNames = [...]string{
@@ -133,7 +135,7 @@ func classify(err error, now time.Time) Class {
 		return ClassServer
 	case status >= http.StatusBadRequest:
 		return ClassClient
-	case isSendError(err), errors.Is(err, context.DeadlineExceeded):
+	case isSendError(err), isCutOff(err), errors.Is(err, context.DeadlineExceeded):
 		return ClassNetwork
 	// Last, so a credential fetch that STS throttled or failed with a 5xx or a network error keeps that class:
 	// only failures with no AWS cause, such as a missing token file, are auth.
@@ -161,6 +163,21 @@ func isCredentialError(err error) bool {
 // isSendError reports a request that got no HTTP response: DNS, connection, TLS or I/O failure.
 func isSendError(err error) bool {
 	_, ok := errors.AsType[*smithyhttp.RequestSendError](err)
+	return ok
+}
+
+// isCutOff reports a response whose body ended early or broke while the SDK decoded it, as when the
+// connection drops mid-body. The SDK doesn't retry these, and the status is the successful one the response
+// started with, so nothing else would mark them as a network failure.
+func isCutOff(err error) bool {
+	de, ok := errors.AsType[*smithy.DeserializationError](err)
+	if !ok {
+		return false
+	}
+	if errors.Is(de.Err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	_, ok = errors.AsType[net.Error](de.Err)
 	return ok
 }
 
