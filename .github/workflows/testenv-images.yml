@@ -1,9 +1,9 @@
 name: testenv-images
 
 # Builds the test-only AWS Emulator image (test/images/aws-emulator) for amd64 and arm64, and on
-# main pushes it to GHCR and signs it with cosign. Tests pin the pushed index by digest, so they
-# stay deterministic although AWS serves only its latest package. The build fails when AWS's
-# latest package is not the pinned EMULATOR_VERSION: bump the ARG to the version it names.
+# main pushes it to GHCR and signs it with cosign. The Containerfile fetches AWS's versioned
+# package for the pinned EMULATOR_VERSION, so a new AWS release doesn't change the build; bump
+# the ARG to move to it. Tests pin the pushed index by digest.
 
 on:
   push:
