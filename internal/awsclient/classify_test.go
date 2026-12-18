@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"testing"
@@ -40,6 +41,18 @@ func apiErr(code string, status int) error {
 
 func sendErr(err error) error {
 	return &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: &smithyhttp.RequestSendError{Err: err}}
+}
+
+// cutOff builds the SDK's error for a 200 whose body failed to decode, with err as the decoder's cause.
+func cutOff(err error) error {
+	resp := &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusOK}},
+		Err:      &smithy.DeserializationError{Err: err},
+	}
+	return &smithy.OperationError{
+		ServiceID: "S3", OperationName: "ListObjectsV2",
+		Err: &awshttp.ResponseError{ResponseError: resp, RequestID: "req"},
+	}
 }
 
 type classCase struct {
@@ -94,6 +107,10 @@ func TestClassify(t *testing.T) {
 		{"receipt handle", apiErr("ReceiptHandleIsInvalid", 400), ClassClient},
 		{"connection refused", sendErr(&net.OpError{Op: "dial", Err: errors.New("refused")}), ClassNetwork},
 		{"other alert", sendErr(&net.OpError{Op: "remote error", Err: tls.AlertError(80)}), ClassNetwork},
+		{"cut-off body", cutOff(fmt.Errorf("failed to decode response body, %w", io.ErrUnexpectedEOF)), ClassNetwork},
+		{"reset mid-body", cutOff(&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}), ClassNetwork},
+		{"malformed body", cutOff(errors.New("invalid character")), ClassOther},
+		{"unexpected EOF elsewhere", fmt.Errorf("op: %w", io.ErrUnexpectedEOF), ClassOther},
 		{"3xx", apiErr("Moved", 301), ClassOther},
 		{"code only", &smithy.GenericAPIError{Code: "Odd"}, ClassOther},
 		{"status only", apiErr("", 304), ClassOther},
