@@ -26,6 +26,8 @@ github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1 h1:R0Xnivzu7mXHaadWNKV356uX3dEj
 github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1/go.mod h1:qoe00IK5vVqQ3IwUN/99OS93RSzSRsD2WfT5jU7Q47I=
 github.com/aws/aws-sdk-go-v2/service/signin v1.15.0 h1:KLnCFWwJU61kKbyd/iNjVmAGGLrDfgNoaK1M2S7Mrpw=
 github.com/aws/aws-sdk-go-v2/service/signin v1.15.0/go.mod h1:3nsTvOqid4yHSqnhz5ltbyH/bcXUjpLp7r+OIllaZuA=
+github.com/aws/aws-sdk-go-v2/service/sns v1.49.1 h1:d+MwoNbQ8JtuNKba/qBpFBGMqXhprVvwEgTdbbse7LQ=
+github.com/aws/aws-sdk-go-v2/service/sns v1.49.1/go.mod h1:ZnWVglbJslBDJmqZo4QNhypGc0H7cdobB/3pBqPV1JQ=
 github.com/aws/aws-sdk-go-v2/service/sqs v1.54.1 h1:YtPNgjI/i/kax9VSlYpFpHRYnU+scWiDEipW02TY0jU=
 github.com/aws/aws-sdk-go-v2/service/sqs v1.54.1/go.mod h1:FXSijzrjMzuobVoomRfWE6SGntRkFTq/jkDFowMncqg=
 github.com/aws/aws-sdk-go-v2/service/sso v1.40.0 h1:7pvc0y5rv+mtnHgeN+hFBOOoHQxFsc+gb/3VNpkUbt4=

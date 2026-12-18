@@ -906,6 +906,16 @@ message of only such recipients completes.
   `podman rm -f --filter label=io.github.bshaw.ses-lmtp-bridge.test=1`, or with docker
   `docker rm -f $(docker ps -aq --filter label=io.github.bshaw.ses-lmtp-bridge.test=1)`. Logs dumped on
   failure have the emulator's per-run secret key redacted.
+- **Running e2e tests:** `test/e2e` carries the `e2e` build tag and runs the image named by `SESLMTP_E2E_IMAGE`,
+  built by ko from `.ko.yaml` (§8). Each test starts its own emulator and Dovecot, creates the bucket, both queues
+  (visibility 10 s, `maxReceiveCount` 3, retention values that pass §3.10 without a warning), and an SNS topic
+  subscribed to the source queue, enveloped or raw, behind a queue policy that admits only that topic. A test
+  stores the message as the S3 action would and publishes its notification to the topic. The bridge runs on the
+  host's network, to reach the emulator's PQ-only proxy and Dovecot on 127.0.0.1, with a read-only root, no
+  tmpfs and its configuration copied in. Tests assert on the mailboxes (`doveadm`), the queues, the DLQ's
+  attributes, the object, `/metrics` and the logs, which must hold no address, subject or body text. Covered so
+  far: delivery through both subscription shapes, a DLQ remainder, and a temporary failure retried until SQS
+  moves the message to the DLQ.
 - **Named tests and mutants:** an invariant-2 ordering test against a recording fake AWS layer; planted-defect
   mutants for `NoSuchKey` treated as done without `completed`, an ignored h8 mismatch, an ignored hold tag, sending
   past the declared SIZE, and a same-process redrive that must reach the DLQ again; `gremlins` efficacy ≥ 90%; a

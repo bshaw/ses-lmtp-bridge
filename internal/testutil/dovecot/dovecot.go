@@ -73,6 +73,8 @@ var conf embed.FS
 type Server struct {
 	Addr    string // the LMTPS port on 127.0.0.1
 	RootCAs *x509.CertPool
+	CAPEM   []byte // the CA that RootCAs holds, for a client in another container
+	c       *container.Container
 }
 
 // Start runs Dovecot with profile p for the rest of the test, and checks that the profile applied.
@@ -105,7 +107,7 @@ func Start(tb testing.TB, p Profile) *Server {
 	c := container.Start(tb, container.Spec{
 		Image: image, Ports: []int{port}, Files: files, Options: []string{"--cap-add", "SYS_CHROOT"},
 	})
-	s := &Server{Addr: c.Addr(port), RootCAs: cert.RootCAs}
+	s := &Server{Addr: c.Addr(port), RootCAs: cert.RootCAs, CAPEM: cert.CAPEM, c: c}
 	s.waitReady(tb, c)
 	checkSettings(tb, c, want)
 	fill(tb, c)
@@ -249,4 +251,28 @@ func checkSettings(tb testing.TB, c *container.Container, want map[string]string
 		slices.Sort(bad)
 		tb.Fatalf("dovecot: the profile didn't apply: %s", strings.Join(bad, "; "))
 	}
+}
+
+// Messages returns the full text of every message in user's INBOX, in the order they were saved.
+func (s *Server) Messages(tb testing.TB, user string) []string {
+	tb.Helper()
+	uids, err := s.c.Exec(nil, "/dovecot/bin/doveadm", "search", "-u", user, "mailbox", "INBOX", "ALL")
+	if err != nil {
+		tb.Fatalf("dovecot: search %s: %v", user, err)
+	}
+	var msgs []string
+	for line := range strings.Lines(string(uids)) {
+		// Each line is "<mailbox GUID> <UID>".
+		_, uid, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		text, err := s.c.Exec(nil, "/dovecot/bin/doveadm", "fetch", "-u", user, "text", "mailbox", "INBOX", "uid", uid)
+		if err != nil {
+			tb.Fatalf("dovecot: fetch %s: %v", user, err)
+		}
+		// doveadm prints "text:" on a line of its own before the message.
+		msgs = append(msgs, strings.TrimPrefix(string(text), "text:\n"))
+	}
+	return msgs
 }

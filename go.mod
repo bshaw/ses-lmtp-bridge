@@ -7,6 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.30
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
+	github.com/aws/aws-sdk-go-v2/service/sns v1.49.1
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.54.1
 	github.com/aws/smithy-go v1.30.0
 	go.yaml.in/yaml/v4 v4.0.0

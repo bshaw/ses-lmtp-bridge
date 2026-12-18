@@ -18,6 +18,7 @@ import (
 // Pair is a CA and a server certificate it signed.
 type Pair struct {
 	RootCAs *x509.CertPool // holds the CA
+	CAPEM   []byte         // the CA certificate, for a client in another process
 	CertPEM []byte         // the server certificate
 	KeyPEM  []byte         // the server key, PKCS #8
 }
@@ -65,6 +66,7 @@ func New(tb testing.TB, host string) Pair {
 	roots.AddCert(ca)
 	return Pair{
 		RootCAs: roots,
+		CAPEM:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
 		CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 		KeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
 	}

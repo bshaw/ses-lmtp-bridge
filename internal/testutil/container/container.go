@@ -46,6 +46,9 @@ type Spec struct {
 	Files []File
 	// Options are extra `create` options, before the image.
 	Options []string
+	// Env holds NAME=value environment variables for the container. Only the names go on the command
+	// line; the engine reads the values from its own environment, so secrets stay out of argv.
+	Env []string
 }
 
 // Container is a running container.
@@ -96,10 +99,19 @@ func Start(tb testing.TB, s Spec) *Container {
 	for _, p := range s.Ports {
 		args = append(args, "--publish", "127.0.0.1::"+strconv.Itoa(p))
 	}
+	var env []string
+	for _, kv := range s.Env {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			tb.Fatalf("container: Env entry without NAME=: %d bytes", len(kv))
+		}
+		args = append(args, "--env", name)
+		env = append(env, kv)
+	}
 	args = append(args, s.Options...)
 	args = append(args, s.Image)
 	args = append(args, s.Args...)
-	out, err := run(engine, nil, args...)
+	out, err := runEnv(engine, nil, env, args...)
 	if err != nil {
 		tb.Fatalf("container: create %s: %v", s.Image, err)
 	}
@@ -157,6 +169,49 @@ func (c *Container) Exec(stdin io.Reader, args ...string) ([]byte, error) {
 		cmd = append(cmd, "--interactive")
 	}
 	return run(c.engine, stdin, append(append(cmd, c.id), args...)...)
+}
+
+// Kill sends the container's main process a signal, such as "TERM" or "KILL".
+func (c *Container) Kill(signal string) {
+	c.t.Helper()
+	if _, err := run(c.engine, nil, "kill", "--signal", signal, c.id); err != nil {
+		c.t.Fatalf("container: kill --signal %s: %v", signal, err)
+	}
+}
+
+// Running reports whether the container is still running.
+func (c *Container) Running() bool {
+	c.t.Helper()
+	out, err := run(c.engine, nil, "inspect", "--format", "{{.State.Running}}", c.id)
+	if err != nil {
+		c.t.Fatalf("container: inspect: %v", err)
+	}
+	return strings.TrimSpace(string(out)) == "true"
+}
+
+// Wait waits up to timeout for the container to stop and returns its exit code. It fails the test if the
+// container is still running then.
+func (c *Container) Wait(timeout time.Duration) int {
+	c.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		out, err := run(c.engine, nil, "inspect", "--format", "{{.State.Running}} {{.State.ExitCode}}", c.id)
+		if err != nil {
+			c.t.Fatalf("container: inspect: %v", err)
+		}
+		running, code, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+		if running == "false" {
+			n, err := strconv.Atoi(code)
+			if err != nil {
+				c.t.Fatalf("container: exit code %q: %v", code, err)
+			}
+			return n
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatalf("container: still running after %v\n%s", timeout, c.Logs())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // WaitFile polls ReadFile until the file exists and complete accepts its contents, or the timeout passes.
@@ -255,6 +310,11 @@ func (c *Container) remove() {
 
 // run runs one engine command with a timeout and returns its stdout. The error carries stderr.
 func run(engine string, stdin io.Reader, args ...string) ([]byte, error) {
+	return runEnv(engine, stdin, nil, args...)
+}
+
+// runEnv is run with extra environment variables for the engine CLI.
+func runEnv(engine string, stdin io.Reader, env []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	var cmd *exec.Cmd
@@ -265,6 +325,9 @@ func run(engine string, stdin io.Reader, args ...string) ([]byte, error) {
 		cmd = exec.CommandContext(ctx, "podman", args...)
 	}
 	cmd.Stdin = stdin
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
