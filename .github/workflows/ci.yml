@@ -59,7 +59,7 @@ jobs:
       - name: shellcheck
         uses: docker://koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
         with:
-          args: scripts/repo-settings scripts/golangci-lint scripts/lint-policy tools/agent-commit/agent-commit
+          args: scripts/repo-settings scripts/golangci-lint scripts/ko scripts/lint-policy tools/agent-commit/agent-commit
 
   go-policy:
     name: go-policy
@@ -153,6 +153,61 @@ jobs:
         if: always()
         run: podman rm -f --filter label=io.github.bshaw.ses-lmtp-bridge.test=1
 
+  e2e:
+    name: e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      # As in the integration job: the emulator digest must have been signed by testenv-images on main.
+      - name: Verify and pull the emulator image
+        run: |
+          image=$(sed -n -E 's/^const Image = "([^"]+)"$/\1/p' internal/testutil/emulator/emulator.go)
+          if ! grep -Eqx 'ghcr\.io/bshaw/ses-lmtp-bridge-testenv/aws-emulator:[0-9.]+@sha256:[0-9a-f]{64}' <<<"$image"; then
+            echo "::error::cannot read a pinned emulator image from internal/testutil/emulator"; exit 1
+          fi
+          cosign verify \
+            --certificate-identity "https://github.com/bshaw/ses-lmtp-bridge/.github/workflows/testenv-images.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$image" > /dev/null
+          podman pull -q "$image"
+      # The base image pinned in .ko.yaml must carry distroless's own signature, so a changed pin can't
+      # swap in another base. Like the emulator check, this checks the pin, not what PR code runs.
+      # scripts/ko ignores KO_DEFAULTBASEIMAGE and KO_CONFIG_PATH, so the pin is the base ko uses.
+      - name: Verify the base image
+        run: |
+          # ko could take a base from baseImageOverrides too, and reads keys in any case: only one base
+          # key, the verified default, is allowed.
+          if grep -qi baseimageoverrides .ko.yaml || [ "$(grep -ci baseimage .ko.yaml)" != 1 ]; then
+            echo "::error::.ko.yaml must set exactly one base, defaultBaseImage"; exit 1
+          fi
+          base=$(sed -n -E 's/^defaultBaseImage: (.+)$/\1/p' .ko.yaml)
+          if ! grep -Eqx 'gcr\.io/distroless/static-debian13:nonroot@sha256:[0-9a-f]{64}' <<<"$base"; then
+            echo "::error::cannot read a pinned distroless base from .ko.yaml"; exit 1
+          fi
+          cosign verify \
+            --certificate-identity keyless@distroless.iam.gserviceaccount.com \
+            --certificate-oidc-issuer https://accounts.google.com \
+            "$base" > /dev/null
+      - name: make e2e
+        env:
+          SESLMTP_CONTAINER_ENGINE: podman
+        run: make e2e
+      - name: Remove test containers
+        if: always()
+        run: podman rm -f --filter label=io.github.bshaw.ses-lmtp-bridge.test=1
+
   pr-title:
     name: pr-title
     if: github.event_name == 'pull_request'
@@ -209,7 +264,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-workflows, lint-shell, go-policy, go, integration, pr-title, dependency-review]
+    needs: [lint-workflows, lint-shell, go-policy, go, integration, e2e, pr-title, dependency-review]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

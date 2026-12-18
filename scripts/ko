@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Runs the pinned ko, which builds the bridge's image (design §8), for example `scripts/ko build ...`.
+#
+# ko is installed once into bin/tools/ (gitignored) with `go install`, which checks the module's source
+# against the Go checksum database (sum.golang.org). ko's GitHub releases can be edited after publishing and
+# carry no build attestations, so a downloaded binary couldn't be checked the way scripts/golangci-lint
+# checks its release. Renovate bumps the version below. `--install-only` installs without running ko.
+set -euo pipefail
+# renovate: datasource=go depName=github.com/google/ko
+version=v0.19.2
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+dir="$root/bin/tools/ko-$version"
+if [[ ! -x "$dir/ko" ]]; then
+  echo "ko: installing $version" >&2
+  # The checksum database check can't be switched off from outside: GOENV=off ignores the go env file,
+  # and the settings that would skip or replace the database are cleared. GOFLAGS is cleared so the
+  # caller's build flags don't change how ko itself is built.
+  GOENV=off GOFLAGS='' GONOSUMDB='' GOPRIVATE='' GOINSECURE='' GOSUMDB=sum.golang.org GOBIN="$dir" \
+    go install "github.com/google/ko@$version"
+fi
+
+if [[ ${1-} == --install-only ]]; then
+  exit 0
+fi
+# The base image comes only from .ko.yaml, whose pin CI verifies: an inherited setting can't replace it.
+exec env -u KO_DEFAULTBASEIMAGE -u KO_CONFIG_PATH "$dir/ko" "$@"

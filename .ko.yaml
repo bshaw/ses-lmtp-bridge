@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# ko builds the bridge's image (design §8): the static binary on distroless, pinned by digest.
+defaultBaseImage: gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+defaultPlatforms:
+  - linux/amd64
+  - linux/arm64
+builds:
+  - id: ses-lmtp-bridge
+    main: ./cmd/ses-lmtp-bridge
+    env:
+      - CGO_ENABLED=0
+      - GOAMD64=v1
+      - GOARM64=v8.0
+    flags:
+      - -trimpath
+      - -buildvcs=true
+      - -mod=readonly
+    ldflags:
+      - -s
+      - -w

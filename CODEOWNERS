@@ -75,6 +75,8 @@ AGENT.md                  @bshaw
 /Dockerfile               @bshaw
 /build                    @bshaw
 /build.sh                 @bshaw
+/.ko.yaml                 @bshaw
+/.ko.yml                  @bshaw
 /test/images/             @bshaw
 /coverage-thresholds.txt  @bshaw
 /size-budget.txt          @bshaw

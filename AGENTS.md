@@ -35,7 +35,7 @@ A change that weakens an invariant, or its test, is wrong even if every check is
 - `scripts/repo-settings --check`: compare live GitHub settings with `.github/repo-settings.json`. Owner only, with
   an admin token, and only from a clean checkout of `origin/main`. Never run it from a PR branch.
 - shellcheck, using the image CI pins in `.github/workflows/ci.yml` (a different local version can disagree):
-  `podman run --rm --security-opt label=disable -v "$PWD:/mnt:ro" <image@digest from ci.yml> scripts/repo-settings scripts/golangci-lint scripts/lint-policy tools/agent-commit/agent-commit`
+  `podman run --rm --security-opt label=disable -v "$PWD:/mnt:ro" <image@digest from ci.yml> scripts/repo-settings scripts/golangci-lint scripts/ko scripts/lint-policy tools/agent-commit/agent-commit`
 
 ## How to work
 
