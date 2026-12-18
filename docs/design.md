@@ -732,7 +732,9 @@ internal/pqtls/        the PQ TLS policy: groups, client TLS config, handshake c
 internal/bridge/       the per-message state machine; the only place ack ordering lives
 internal/obs/          JSON slog handler, metrics registry, HTTP endpoints
 internal/testutil/lmtpfake/   scripted in-process LMTP server (tests only)
-test/integration/      separate Go module: testcontainers, AWS emulator, Dovecot, the built image
+internal/testutil/container/  runs test containers through the podman or docker CLI (no dependencies)
+internal/testutil/emulator/   the AWS emulator behind a PQ-only TLS proxy
+test/images/           test-only container images (the AWS emulator)
 ```
 
 - `internal/bridge`, `internal/progress` and `internal/mailbox` are owner-reviewed (CODEOWNERS).
@@ -882,6 +884,16 @@ message of only such recipients completes.
   `go test -json` output.
 - Test images are pinned by digest. The emulator image is built from AWS's GPG-signed package with the fingerprint
   checked, and runs with telemetry off. Test configuration is copied into containers, never bind-mounted.
+- **Running integration tests:** they carry the `integration` build tag and need podman or docker, which
+  `internal/testutil/container` drives through the CLI (`SESLMTP_CONTAINER_ENGINE` picks one). Containers publish
+  on 127.0.0.1 only and are removed when the test ends. `internal/testutil/emulator` starts the emulator and its
+  PQ-only proxy, and reads that run's CA and generated keys from the container; `SESLMTP_EMULATOR_IMAGE` replaces
+  the pinned image, for example with a local build of `test/images/aws-emulator`. Run
+  `go test -tags integration ./...`. Every container carries the label `io.github.bshaw.ses-lmtp-bridge.test=1`;
+  if a test binary is killed before its cleanups run, remove leftovers with
+  `podman rm -f --filter label=io.github.bshaw.ses-lmtp-bridge.test=1`, or with docker
+  `docker rm -f $(docker ps -aq --filter label=io.github.bshaw.ses-lmtp-bridge.test=1)`. Logs dumped on
+  failure have the emulator's per-run secret key redacted.
 - **Named tests and mutants:** an invariant-2 ordering test against a recording fake AWS layer; planted-defect
   mutants for `NoSuchKey` treated as done without `completed`, an ignored h8 mismatch, an ignored hold tag, sending
   past the declared SIZE, and a same-process redrive that must reach the DLQ again; `gremlins` efficacy ≥ 90%; a
@@ -943,7 +955,12 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
 - Whether to refuse `http://` proxies (§5.1). The CONNECT line and proxy credentials cross the network in clear,
   though AWS traffic stays inside TLS. Refusing them is stricter but breaks the common egress-proxy setup.
 - Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. If not, backoff after a redrive must
-  be computed differently.
+  be computed differently. The AWS Emulator **carries it over**: a message received twice in the DLQ comes back
+  with a count of 3 (`TestIntegrationRedrive` asserts it). If real AWS does the same, a redriven message starts at
+  a high count, so its backoff starts near `BACKOFF_CAP` and it reaches `maxReceiveCount` sooner, possibly
+  straight back to the DLQ. Real AWS is unverified. Also unverified: whether a redrive with no `DestinationArn`
+  returns messages the bridge sent to the DLQ itself (they have no recorded source queue); §3.9's procedure
+  should name the destination until that's known.
 - Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
   a personal-account repository, so the release flow needs another tag identity.
 - Whether release-please's commits are verified as the agent App.

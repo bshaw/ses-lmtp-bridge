@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: MIT
+
+// Package container runs test containers with the podman or docker CLI (design §10). It has no
+// dependencies: each call is one CLI command. SESLMTP_CONTAINER_ENGINE picks the engine ("podman" or
+// "docker"); otherwise podman is used if it is on PATH, else docker.
+//
+// Containers publish their ports on 127.0.0.1 only, get files copied in before they start (no bind
+// mounts, so no SELinux relabelling), and are removed when the test ends.
+package container
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Label marks every container this package creates.
+const Label = "io.github.bshaw.ses-lmtp-bridge.test=1"
+
+// File is a file copied into the container before it starts.
+type File struct {
+	Path     string // absolute path in the container
+	Contents []byte
+	Mode     int64 // permission bits; 0 means 0o644
+	UID, GID int
+}
+
+// Spec describes a container.
+type Spec struct {
+	Image string
+	// Args follow the image on the command line (the container's command or entrypoint arguments).
+	Args []string
+	// Ports are container TCP ports to publish on 127.0.0.1, each on a free host port.
+	Ports []int
+	Files []File
+	// Options are extra `create` options, before the image.
+	Options []string
+}
+
+// Container is a running container.
+type Container struct {
+	t      testing.TB
+	engine string
+	id     string
+
+	mu     sync.Mutex
+	redact []string
+}
+
+// Engine errors.
+var (
+	ErrEngine   = errors.New("container: SESLMTP_CONTAINER_ENGINE must be podman or docker")
+	ErrNoEngine = errors.New("container: neither podman nor docker is on PATH")
+)
+
+// Engine returns the container CLI to use.
+func Engine() (string, error) {
+	switch e := os.Getenv("SESLMTP_CONTAINER_ENGINE"); e {
+	case "podman", "docker":
+		return e, nil
+	case "":
+	default:
+		return "", fmt.Errorf("%w, not %q", ErrEngine, e)
+	}
+	for _, e := range []string{"podman", "docker"} {
+		if _, err := exec.LookPath(e); err == nil {
+			return e, nil
+		}
+	}
+	return "", ErrNoEngine
+}
+
+// Start creates the container, copies the files in, starts it and registers its removal with t.Cleanup.
+// It fails the test on any error.
+func Start(tb testing.TB, s Spec) *Container {
+	tb.Helper()
+	engine, err := Engine()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	args := []string{
+		"create", "--label", Label, "--cap-drop", "all", "--security-opt", "no-new-privileges",
+		"--pull", "missing",
+	}
+	for _, p := range s.Ports {
+		args = append(args, "--publish", "127.0.0.1::"+strconv.Itoa(p))
+	}
+	args = append(args, s.Options...)
+	args = append(args, s.Image)
+	args = append(args, s.Args...)
+	out, err := run(engine, nil, args...)
+	if err != nil {
+		tb.Fatalf("container: create %s: %v", s.Image, err)
+	}
+	c := &Container{t: tb, engine: engine, id: strings.TrimSpace(string(out))}
+	tb.Cleanup(c.remove)
+	if len(s.Files) > 0 {
+		c.copyIn(s.Files)
+	}
+	if _, err := run(engine, nil, "start", c.id); err != nil {
+		tb.Fatalf("container: start %s: %v", s.Image, err)
+	}
+	return c
+}
+
+// Addr is the 127.0.0.1 host address that publishes the container's TCP port.
+func (c *Container) Addr(port int) string {
+	c.t.Helper()
+	out, err := run(c.engine, nil, "port", c.id, strconv.Itoa(port)+"/tcp")
+	if err != nil {
+		c.t.Fatalf("container: port %d: %v", port, err)
+	}
+	for line := range strings.Lines(string(out)) {
+		addr := strings.TrimSpace(line)
+		if host, _, err := net.SplitHostPort(addr); err == nil && host == "127.0.0.1" {
+			return addr
+		}
+	}
+	c.t.Fatalf("container: port %d is not published on 127.0.0.1", port)
+	return ""
+}
+
+// ReadFile reads a regular file from the container, which need not have a shell or coreutils.
+func (c *Container) ReadFile(path string) ([]byte, error) {
+	out, err := run(c.engine, nil, "cp", c.id+":"+path, "-")
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(bytes.NewReader(out))
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return nil, fmt.Errorf("container: read %s: %w", path, err)
+		}
+		if h.Typeflag == tar.TypeReg {
+			return io.ReadAll(tr)
+		}
+	}
+}
+
+// WaitFile polls ReadFile until the file exists and complete accepts its contents, or the timeout passes.
+// complete guards against reading a file while it is still being written; nil accepts any contents.
+func (c *Container) WaitFile(path string, timeout time.Duration, complete func([]byte) bool) []byte {
+	c.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		b, err := c.ReadFile(path)
+		if err == nil && (complete == nil || complete(b)) {
+			return b
+		}
+		if err == nil {
+			err = errIncomplete
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatalf("container: %s not complete within %v: %v\n%s", path, timeout, err, c.Logs())
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+var errIncomplete = errors.New("contents incomplete")
+
+// Redact replaces secret with "[redacted]" in everything Logs returns from now on.
+func (c *Container) Redact(secret string) {
+	if secret == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.redact = append(c.redact, secret)
+}
+
+// Logs returns the container's stdout and stderr, interleaved, for failure messages, with every Redact
+// value replaced.
+func (c *Container) Logs() string {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var cmd *exec.Cmd
+	switch c.engine {
+	case "docker":
+		cmd = exec.CommandContext(ctx, "docker", "logs", c.id)
+	default:
+		cmd = exec.CommandContext(ctx, "podman", "logs", c.id)
+	}
+	out, err := cmd.CombinedOutput()
+	s := string(out)
+	if err != nil {
+		s += "\n(logs: " + err.Error() + ")"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.redact {
+		s = strings.ReplaceAll(s, r, "[redacted]")
+	}
+	return s
+}
+
+func (c *Container) copyIn(files []File) {
+	c.t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, f := range files {
+		mode := f.Mode
+		if mode == 0 {
+			mode = 0o644
+		}
+		h := &tar.Header{
+			Typeflag: tar.TypeReg, Name: strings.TrimPrefix(f.Path, "/"), Mode: mode,
+			Size: int64(len(f.Contents)), Uid: f.UID, Gid: f.GID, ModTime: time.Now(),
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			c.t.Fatal(err)
+		}
+		if _, err := tw.Write(f.Contents); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		c.t.Fatal(err)
+	}
+	if _, err := run(c.engine, &buf, "cp", "-", c.id+":/"); err != nil {
+		c.t.Fatalf("container: copy files: %v", err)
+	}
+}
+
+func (c *Container) remove() {
+	if c.t.Failed() {
+		c.t.Logf("container %s logs:\n%s", c.id, c.Logs())
+	}
+	if _, err := run(c.engine, nil, "rm", "--force", "--volumes", c.id); err != nil {
+		c.t.Errorf("container: remove: %v", err)
+	}
+}
+
+// run runs one engine command with a timeout and returns its stdout. The error carries stderr.
+func run(engine string, stdin io.Reader, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var cmd *exec.Cmd
+	switch engine {
+	case "docker":
+		cmd = exec.CommandContext(ctx, "docker", args...)
+	default:
+		cmd = exec.CommandContext(ctx, "podman", args...)
+	}
+	cmd.Stdin = stdin
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w: %s", engine, args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
