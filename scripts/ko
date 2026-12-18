@@ -24,5 +24,7 @@ fi
 if [[ ${1-} == --install-only ]]; then
   exit 0
 fi
-# The base image comes only from .ko.yaml, whose pin CI verifies: an inherited setting can't replace it.
-exec env -u KO_DEFAULTBASEIMAGE -u KO_CONFIG_PATH "$dir/ko" "$@"
+# The base image comes only from the repo's .ko.yaml, whose pin CI verifies: an inherited setting can't
+# replace it, and ko fails rather than fall back to its own default base when the file is missing, whatever
+# the working directory.
+exec env -u KO_DEFAULTBASEIMAGE KO_CONFIG_PATH="$root/.ko.yaml" "$dir/ko" "$@"
