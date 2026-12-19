@@ -927,8 +927,9 @@ message of only such recipients completes.
   tmpfs and its configuration copied in. Tests assert on the mailboxes (`doveadm`), the queues, the DLQ's
   attributes, the object, `/metrics` and the logs, which must hold no address, subject or body text. Covered so
   far: delivery through both subscription shapes, a DLQ remainder, a temporary failure retried until SQS
-  moves the message to the DLQ, the `retain` policy, and a `config_conflict` followed by the release procedure
-  (§3.4).
+  moves the message to the DLQ, the `retain` policy, a `config_conflict` followed by the release procedure
+  (§3.4), and a shutdown mid-DATA that commits nothing and exits within `SHUTDOWN_TIMEOUT`, after which a restart
+  delivers the message once (§3.11).
 - **Named tests and mutants:** an invariant-2 ordering test against a recording fake AWS layer; planted-defect
   mutants for `NoSuchKey` treated as done without `completed`, an ignored h8 mismatch, an ignored hold tag, sending
   past the declared SIZE, and a same-process redrive that must reach the DLQ again; `gremlins` efficacy ≥ 90%; a
