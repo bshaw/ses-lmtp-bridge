@@ -1,0 +1,29 @@
+# Changelog
+
+## 0.1.0 (2026-12-19)
+
+
+### Features
+
+* add address package ([#17](https://github.com/bshaw/ses-lmtp-bridge/issues/17)) ([a367291](https://github.com/bshaw/ses-lmtp-bridge/commit/a36729129f46a7b2c1451466d62dd8e411f2b481))
+* add bridge state machine ([#36](https://github.com/bshaw/ses-lmtp-bridge/issues/36)) ([d170fd6](https://github.com/bshaw/ses-lmtp-bridge/commit/d170fd69f29454d1b0617b62415ab646731c6da6))
+* add config package ([#28](https://github.com/bshaw/ses-lmtp-bridge/issues/28)) ([796e450](https://github.com/bshaw/ses-lmtp-bridge/commit/796e450ce69e1f460881f7b1de570205294f7903))
+* add lmtp client ([#22](https://github.com/bshaw/ses-lmtp-bridge/issues/22)) ([bd95eca](https://github.com/bshaw/ses-lmtp-bridge/commit/bd95eca5f4eb6785a23770b6695d4ac63e8decd4))
+* add mailbox package ([#25](https://github.com/bshaw/ses-lmtp-bridge/issues/25)) ([07fff3c](https://github.com/bshaw/ses-lmtp-bridge/commit/07fff3c867da2dda7d41b1c18905668530957ab6))
+* add obs logging, metrics and endpoints ([#34](https://github.com/bshaw/ses-lmtp-bridge/issues/34)) ([97c5416](https://github.com/bshaw/ses-lmtp-bridge/commit/97c5416d5b164241a84b2e7bad7f8ddea6b25c22))
+* add pq-only aws client ([#30](https://github.com/bshaw/ses-lmtp-bridge/issues/30)) ([b9d454c](https://github.com/bshaw/ses-lmtp-bridge/commit/b9d454caa6a0a6b5d2d9787a0a5fab762414c5af))
+* add progress tag codec ([#24](https://github.com/bshaw/ses-lmtp-bridge/issues/24)) ([b5db178](https://github.com/bshaw/ses-lmtp-bridge/commit/b5db1786e9cefabaf6c39ba87779edcd0dc3bb41))
+* add s3 object store ([#32](https://github.com/bshaw/ses-lmtp-bridge/issues/32)) ([dc2ff5b](https://github.com/bshaw/ses-lmtp-bridge/commit/dc2ff5bd9b05970cf7b778275c2f8d678c1cdaac))
+* add sesnotify package ([#20](https://github.com/bshaw/ses-lmtp-bridge/issues/20)) ([8162a9f](https://github.com/bshaw/ses-lmtp-bridge/commit/8162a9f144092ec2cbe048e7c04fb0b9c90cadf7))
+* add sqs queue ([#33](https://github.com/bshaw/ses-lmtp-bridge/issues/33)) ([9d0721d](https://github.com/bshaw/ses-lmtp-bridge/commit/9d0721df4a971f07fe04590d400088c9b34d1235))
+* add version-printing skeleton ([#11](https://github.com/bshaw/ses-lmtp-bridge/issues/11)) ([63d8a58](https://github.com/bshaw/ses-lmtp-bridge/commit/63d8a58c61a22c4d641e67ee39b0180b0f67d4a7))
+* check queue retention at start-up ([#38](https://github.com/bshaw/ses-lmtp-bridge/issues/38)) ([a72d26d](https://github.com/bshaw/ses-lmtp-bridge/commit/a72d26d6504398308866e907e925b7ac8c3b5a3e))
+* reject unlisted code points in recipients ([#21](https://github.com/bshaw/ses-lmtp-bridge/issues/21)) ([564b004](https://github.com/bshaw/ses-lmtp-bridge/commit/564b0044572fc76648c885bee8171574a63f376c))
+* set bridge_redrive_by on dlq sends ([#39](https://github.com/bshaw/ses-lmtp-bridge/issues/39)) ([809bcac](https://github.com/bshaw/ses-lmtp-bridge/commit/809bcacd5a2c90753d2b9d5f16ed3bd39d46cc37))
+* wire the bridge into main ([#37](https://github.com/bshaw/ses-lmtp-bridge/issues/37)) ([218ce69](https://github.com/bshaw/ses-lmtp-bridge/commit/218ce693ea8f7d069eafaa8d32109f9b146ce6d0))
+
+
+### Bug Fixes
+
+* bound the dot write by cancellation ([#35](https://github.com/bshaw/ses-lmtp-bridge/issues/35)) ([8d022c6](https://github.com/bshaw/ses-lmtp-bridge/commit/8d022c655a1a083a4548a88a9440d050b1ef5705))
+* classify a cut-off response body as network ([#53](https://github.com/bshaw/ses-lmtp-bridge/issues/53)) ([492e963](https://github.com/bshaw/ses-lmtp-bridge/commit/492e9637dde30ae1a33b8b09c096db02709b31d8))
