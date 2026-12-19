@@ -5,6 +5,7 @@
 package emulator_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"io"
@@ -169,5 +170,34 @@ func TestProxyTruncate(t *testing.T) {
 	if r := get(10 * time.Second); r.err == nil || r.status != http.StatusOK || len(r.body) != len(ok.body)/2 {
 		t.Errorf("truncate: status %d with %d of %d body bytes, %v; want 200, half, an error",
 			r.status, len(r.body), len(ok.body), r.err)
+	}
+}
+
+// Stall sends half the body, holds the rest for Pause, then sends it; a client that gives up during the pause
+// gets only the first half.
+func TestProxyStall(t *testing.T) {
+	t.Parallel()
+	e := emulator.Start(t)
+	get := getter(t, e)
+	ok := get(10 * time.Second)
+	if ok.err != nil || ok.header.Get("Content-Length") == "" {
+		t.Fatalf("forward: %v, Content-Length %q; Stall needs a length to halve", ok.err, ok.header.Get("Content-Length"))
+	}
+	var stalls atomic.Int32
+	always(e, emulator.Fault{Action: emulator.Stall, Pause: 300 * time.Millisecond, OnStall: func() { stalls.Add(1) }})
+	start := time.Now()
+	if r := get(10 * time.Second); r.err != nil || !bytes.Equal(r.body, ok.body) || time.Since(start) < 300*time.Millisecond {
+		t.Errorf("stall: %d of %d body bytes, %v after %v; want the whole body after at least 300ms",
+			len(r.body), len(ok.body), r.err, time.Since(start))
+	}
+	if n := stalls.Load(); n != 1 {
+		t.Errorf("OnStall called %d times, want once", n)
+	}
+	always(e, emulator.Fault{Action: emulator.Stall, Pause: time.Minute})
+	start = time.Now()
+	if r := get(time.Second); r.err == nil || r.status != http.StatusOK || len(r.body) != len(ok.body)/2 ||
+		time.Since(start) > 30*time.Second {
+		t.Errorf("stall past the client's deadline: status %d with %d of %d body bytes, %v after %v; "+
+			"want 200, half, an error", r.status, len(r.body), len(ok.body), r.err, time.Since(start))
 	}
 }

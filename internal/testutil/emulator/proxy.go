@@ -42,6 +42,10 @@ const (
 	// first half of the body, then closes the connection. It needs a response with a Content-Length:
 	// without one no body is sent, and the connection may close before the headers.
 	Truncate
+	// Stall forwards the request and passes on the status, the headers and the first half of the body, then
+	// holds the rest for the Fault's Pause, or until the client hangs up or the proxy closes, as a stalled S3
+	// stream would. Like Truncate it needs a Content-Length.
+	Stall
 )
 
 // Fault is what the proxy does with one request. The zero Fault forwards it unchanged.
@@ -50,6 +54,11 @@ type Fault struct {
 	Delay time.Duration
 	// Action is what happens after the delay.
 	Action Action
+	// Pause is how long Stall holds the second half of the body.
+	Pause time.Duration
+	// OnStall, if set, is called when Stall's pause begins: the first half of the body has been passed on. It
+	// runs on the proxy's goroutine and must not block.
+	OnStall func()
 	// Status, Header and Body are the response for Respond; a zero Status means 500.
 	Status int
 	Header http.Header
@@ -117,6 +126,9 @@ type faultKey struct{}
 // errDropped ends a DropAfter response in the reverse proxy's error handler, which drops the connection.
 var errDropped = errors.New("emulator proxy: dropped after forwarding")
 
+// errStallEnded ends a stalled body whose client hung up or whose proxy closed during the pause.
+var errStallEnded = errors.New("emulator proxy: stalled body ended")
+
 type proxy struct {
 	addr  string
 	roots *x509.CertPool
@@ -164,7 +176,7 @@ func startProxy(tb testing.TB, upstreamAddr string, upstream *tls.Config) *proxy
 		Transport: p.tr,
 		// Flush every write, so a Truncate fault really sends half the body before the connection ends.
 		FlushInterval:  -1,
-		ModifyResponse: modifyResponse,
+		ModifyResponse: p.modifyResponse,
 		// DropAfter, and any failure to reach the emulator, closes the connection: a client sees a network
 		// failure, as it would from AWS, never a 502 that the proxy made up.
 		ErrorHandler: func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) },
@@ -219,13 +231,13 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Set("Date", time.Now().Add(f.DateOffset).UTC().Format(http.TimeFormat))
 		w.WriteHeader(cmp.Or(f.Status, http.StatusInternalServerError))
 		_, _ = w.Write(f.Body)
-	case Forward, DropAfter, Truncate:
+	case Forward, DropAfter, Truncate, Stall:
 		p.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), faultKey{}, f)))
 	}
 }
 
 // modifyResponse applies a forwarded request's fault to the emulator's response.
-func modifyResponse(resp *http.Response) error {
+func (p *proxy) modifyResponse(resp *http.Response) error {
 	f, _ := resp.Request.Context().Value(faultKey{}).(Fault)
 	if f.DateOffset != 0 {
 		date, err := http.ParseTime(resp.Header.Get("Date"))
@@ -242,6 +254,11 @@ func modifyResponse(resp *http.Response) error {
 	case Truncate:
 		// The reverse proxy aborts the connection when the body ends in an error.
 		resp.Body = &truncated{rc: resp.Body, left: max(resp.ContentLength/2, 0)}
+	case Stall:
+		resp.Body = &stalled{
+			rc: resp.Body, left: max(resp.ContentLength/2, 0), pause: f.Pause, onStall: f.OnStall,
+			hangup: resp.Request.Context().Done(), done: p.done,
+		}
 	case Forward, Respond, Drop:
 		// Respond and Drop never reach the emulator.
 	}
@@ -267,6 +284,45 @@ func (t *truncated) Read(b []byte) (int, error) {
 }
 
 func (t *truncated) Close() error { return t.rc.Close() }
+
+// stalled passes on the first left bytes of a body, holds the rest for pause, then passes it on.
+type stalled struct {
+	rc      io.ReadCloser
+	left    int64
+	pause   time.Duration
+	onStall func()
+	paused  bool
+	hangup  <-chan struct{} // the request's context ending: the client hung up
+	done    <-chan struct{} // the proxy closing
+}
+
+func (s *stalled) Read(b []byte) (int, error) {
+	if s.left <= 0 && !s.paused {
+		s.paused = true
+		if s.onStall != nil {
+			s.onStall()
+		}
+		t := time.NewTimer(s.pause)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-s.hangup:
+			return 0, errStallEnded
+		case <-s.done:
+			return 0, errStallEnded
+		}
+	}
+	if !s.paused && int64(len(b)) > s.left {
+		b = b[:s.left]
+	}
+	n, err := s.rc.Read(b)
+	if !s.paused {
+		s.left -= int64(n)
+	}
+	return n, err
+}
+
+func (s *stalled) Close() error { return s.rc.Close() }
 
 // close stops the proxy and waits for every request in progress, so no Rule runs after the test.
 func (p *proxy) close() {

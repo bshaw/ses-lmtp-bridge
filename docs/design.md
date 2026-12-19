@@ -907,18 +907,17 @@ message of only such recipients completes.
   `docker rm -f $(docker ps -aq --filter label=io.github.bshaw.ses-lmtp-bridge.test=1)`. Logs dumped on
   failure have the emulator's per-run secret key redacted.
 - **Fault proxy:** the PQ-only proxy forwards HTTP requests, so it can also inject faults. A test's
-  `Emulator.SetFaults` rule picks one per request: an SQS (JSON) or S3 (XML) error, a dropped connection before
-  the emulator sees the request or after it has acted on it, a truncated body, a delay, or a shifted `Date`
-  header. `awsclient`'s fault tests run every class the proxy can inject (all but `canceled` and `tls_policy`)
-  through the real SDK, retries included, and pin two SDK behaviours: a request that took effect but lost its
-  response is sent again on every retry, and the client keeps the clock offset it learns from a response's
-  `Date` and signs later calls with it. `objstore`'s and `queue`'s fault tests drop the response to each call
-  whose effect the bridge relies on: a lost `DeleteObject`, `DeleteMessage` or `ChangeMessageVisibility` (release)
-  response is retried and succeeds, a lost `PutObjectTagging` response leaves the same tags, a lost DLQ
-  `SendMessage` response leaves a duplicate DLQ entry (a duplicate, never a loss, as with a crash in §3.6), and a
-  lost `ReceiveMessage` response is one reported failure, after which the message returns with a higher receive
-  count once its visibility timeout ends. A `GetObject` body cut off mid-stream is a `Read` error, never a short
-  body.
+  `Emulator.SetFaults` rule picks one per request: an SQS (JSON) or S3 (XML) error, a dropped connection before the
+  emulator sees the request or after it has acted on it, a truncated body, a body stalled halfway, a delay, or a
+  shifted `Date` header. `awsclient`'s fault tests run every class the proxy can inject (all but `canceled` and
+  `tls_policy`) through the real SDK, retries included, and pin two SDK behaviours: a request that took effect but
+  lost its response is sent again on every retry, and the client keeps the clock offset it learns from a response's
+  `Date` and signs later calls with it. `objstore`'s and `queue`'s fault tests drop the response to each call whose
+  effect the bridge relies on: a lost `DeleteObject`, `DeleteMessage` or `ChangeMessageVisibility` (release) response
+  is retried and succeeds, a lost `PutObjectTagging` response leaves the same tags, a lost DLQ `SendMessage` response
+  leaves a duplicate DLQ entry (a duplicate, never a loss, as with a crash in §3.6), and a lost `ReceiveMessage`
+  response is one reported failure, after which the message returns with a higher receive count once its visibility
+  timeout ends. A `GetObject` body cut off mid-stream is a `Read` error, never a short body.
 - **Running e2e tests:** `test/e2e` carries the `e2e` build tag and runs the image named by `SESLMTP_E2E_IMAGE`,
   built by ko from `.ko.yaml` (§8). Each test starts its own emulator and Dovecot, creates the bucket, both queues
   (visibility 10 s, `maxReceiveCount` 3, retention values that pass §3.10 without a warning), and an SNS topic
