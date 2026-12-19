@@ -1,5 +1,5 @@
 {
-  "_comment": "Desired GitHub settings for this repo. Applied and checked for drift by scripts/repo-settings (owner, from a clean origin/main checkout). Bootstrap stage: 1 owner approval; ci-ok is the required check, accepted only from GitHub Actions (integration 15368), until the reviewer App's gate check joins it. Not managed here yet: the CodeQL Autofix setting and Dependabot malware alerts (UI-only toggle; the script prints UNCHECKED). tags-create has no bypass actor until the release tag identity is settled: GitHub rejects the GitHub Actions integration as a bypass actor on a personal repo.",
+  "_comment": "Desired GitHub settings for this repo. Applied and checked for drift by scripts/repo-settings (owner, from a clean origin/main checkout). Bootstrap stage: 1 owner approval; ci-ok is the required check, accepted only from GitHub Actions (integration 15368), until the reviewer App's gate check joins it. Not managed here yet: the CodeQL Autofix setting and Dependabot malware alerts (UI-only toggle; the script prints UNCHECKED). tags-create has one bypass actor, the release App (ses-lmtp-bridge-release, App ID 6302494), whose key lives only in the owner-approved release environment: GitHub rejects the GitHub Actions integration as a bypass actor on a personal repo. tags-locked has none, so no one can move or delete a tag.",
   "repo": "bshaw/ses-lmtp-bridge",
   "settings": {
     "default_branch": "main",
@@ -174,7 +174,13 @@
           "exclude": []
         }
       },
-      "bypass_actors": [],
+      "bypass_actors": [
+        {
+          "actor_id": 6302494,
+          "actor_type": "Integration",
+          "bypass_mode": "always"
+        }
+      ],
       "rules": [
         {
           "type": "creation"
