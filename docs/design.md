@@ -936,7 +936,8 @@ message of only such recipients completes.
   hand-written classification table test; a reflection-leak test on `Address` with `fmt`; the canary in the
   unit suite and in `test/e2e`, where the built image takes canaries through a delivery under `retain`,
   temporary failures retried until SQS moves them (a `4xx` reply; a connection reset mid-body, an EOF where the
-  greeting should be and a refused dial), and a set of permanent failures (unknown recipient, an RCPT rejection,
+  greeting should be and a refused dial), an EOF after the final `.` before the replies (committed, so the retry
+  delivers a second copy and completes), and a set of permanent failures (unknown recipient, an RCPT rejection,
   a recipient that fails the grammar, missing, empty and encrypted objects, virus and spam verdicts, a permanent
   quota reply, `too_large` against the advertised `SIZE` and against `MAX_MESSAGE_BYTES`, `config_conflict`,
   `tag_capacity`, unsupported and undecodable notifications); a positive control proves the checker catches each
