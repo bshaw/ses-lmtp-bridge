@@ -24,6 +24,8 @@ if [ ! -s "$profile" ]; then
 fi
 
 # The exclusions below assume the binary doesn't ship that code.
+# Captured first: set -e doesn't see a failure inside <(...), which would skip the check.
+deps=$(cd -- "$root" && go list -deps -f '{{.ImportPath}}' ./cmd/ses-lmtp-bridge)
 while IFS= read -r pkg; do
   case $pkg in
     "$module/internal/testutil" | "$module/internal/testutil/"* | "$module/test" | "$module/test/"*)
@@ -31,7 +33,7 @@ while IFS= read -r pkg; do
       exit 1
       ;;
   esac
-done < <(cd -- "$root" && go list -deps -f '{{.ImportPath}}' ./cmd/ses-lmtp-bridge)
+done <<<"$deps"
 
 awk -v module="$module/" '
   # The thresholds file: "<package> <percent>", # comments and blank lines.
