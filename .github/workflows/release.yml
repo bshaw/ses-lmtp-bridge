@@ -291,7 +291,9 @@ jobs:
       group: release-publish
       cancel-in-progress: false
     needs: [build, reproduce, tag]
-    runs-on: ubuntu-24.04
+    # Ubuntu 24.04's skopeo (1.13) refuses `copy --all --preserve-digests` from an OCI layout,
+    # saying the OCI index must be converted to an OCI index. 26.04's (1.21) pushes it unchanged.
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: write # create and publish the release
