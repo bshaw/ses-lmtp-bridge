@@ -57,11 +57,12 @@ const (
 )
 
 // mailboxes is the map: alice, carol and full (whose mailbox is over quota) are known, anyone else is
-// unknown (deliver_known).
+// unknown (deliver_known). zq7ghost is mapped but has no Dovecot account, so Dovecot rejects it at RCPT.
 const mailboxes = `mailboxes:
   "alice@example.com": "alice@example.com"
   "carol@example.com": "carol@example.com"
   "full@example.com": "full@example.com"
+  "zq7ghost@example.com": "zq7ghost@example.com"
 `
 
 // env is one test's emulator, Dovecot, AWS resources and bridge.
