@@ -787,8 +787,22 @@ test/images/           test-only container images (the AWS emulator)
   unless the budget file (owner-reviewed) is raised.
 - Releases: release-please maintains the release PR; publishing (draft release, ko build and push by digest,
   cosign keyless signature, SBOM and provenance attestations, checksums, publish as an immutable release) runs on
-  `main` and waits for the owner's approval. Who creates the release tag on a personal-account repository is
-  **(open)**. Tags `vX.Y.Z`, `vX.Y`, `vX`.
+  `main` and waits for the owner's approval. Image tags `vX.Y.Z`, `vX.Y`, `vX`; the Git tag is `vX.Y.Z` only.
+- Release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on a
+  personal-account repository, so a third GitHub App, `ses-lmtp-bridge-release`, creates them. It is the only
+  bypass actor on the `tags-create` ruleset. No actor bypasses `tags-locked`, so moving or deleting a tag needs an
+  admin to change that ruleset first. The App holds only `contents: write` and `metadata: read` and is installed on
+  this repository alone. Its key lives in the `release` environment, which is limited to `main` and needs the
+  owner's approval.
+  - The ruleset can't limit which commit or name the App tags: anyone holding its token can create any tag on any
+    object in the repository, a fork PR's commit included. The workflow enforces the rest: it mints the token and
+    creates the tag in a job of its own with no checkout or build steps; it creates only a tag matching
+    `^v[0-9]+\.[0-9]+\.[0-9]+$`, only on the release-please merge commit, and only after the compare API shows
+    that commit is on `main`; and it refuses a commit whose change touches `.github/workflows/`, so the App is
+    never given the `workflows` permission.
+  - Order: release-please opens and updates the release PR but creates no tag or GitHub release. The tag job runs
+    first. The publish job then works against the existing tag with `GITHUB_TOKEN` and never gets the release
+    token.
 - Reproducibility: CI builds the image twice from clean caches and compares digests.
 
 ## 9. Edge cases
@@ -1004,8 +1018,6 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   AWS here. If real AWS carried it over too, a redriven message would start at a high count, so its backoff would
   start near `BACKOFF_CAP` and it would reach `maxReceiveCount` sooner, possibly going straight back to the DLQ.
   A check on real AWS settles it.
-- Who creates release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on
-  a personal-account repository, so the release flow needs another tag identity.
 - Whether release-please's commits are verified as the agent App.
 - Whether h8 should be longer than 32 bits. It detects a broken one-action-per-prefix requirement (§3.4), but a
   sender who can choose `RCPT TO` variants, and knows two rules overlap on one prefix, picks both recipient lists
