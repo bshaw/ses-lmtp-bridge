@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/bshaw/ses-lmtp-bridge/compare/v0.1.0...v0.1.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* publish release images from a newer runner ([#71](https://github.com/bshaw/ses-lmtp-bridge/issues/71)) ([58bbde3](https://github.com/bshaw/ses-lmtp-bridge/commit/58bbde35b2db1b5cfb15537bafcc189a2318efcf))
+
 ## 0.1.0 (2026-12-19)
 
 
