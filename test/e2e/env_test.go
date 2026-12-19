@@ -206,7 +206,8 @@ func (e *env) createQueue(name string, attrs map[string]string) (url, arn string
 }
 
 // startBridge runs the image with a read-only root and no tmpfs (invariant 7), on the host's network so it
-// reaches the emulator's proxy and Dovecot on 127.0.0.1, and waits until /readyz passes.
+// reaches the emulator's proxy and Dovecot on 127.0.0.1, and waits until /readyz passes. A setting in extra
+// overrides a default of the same name: the later value of a repeated name wins.
 func (e *env) startBridge(extra ...string) {
 	e.t.Helper()
 	e.metrics = freeAddr(e.t)
