@@ -788,6 +788,35 @@ test/images/           test-only container images (the AWS emulator)
 - Releases: release-please maintains the release PR; publishing (draft release, ko build and push by digest,
   cosign keyless signature, SBOM and provenance attestations, checksums, publish as an immutable release) runs on
   `main` and waits for the owner's approval. Image tags `vX.Y.Z`, `vX.Y`, `vX`; the Git tag is `vX.Y.Z` only.
+  - `.github/workflows/release.yml` runs on every push to `main`. Its `release-pr` job runs release-please with an
+    agent App token limited to contents and pull requests, so CI runs on the release PR. The first release is
+    `0.1.0` (`initial-version`); before 1.0.0 a breaking change bumps the minor version. Every 0.x release is a
+    GitHub pre-release.
+  - The other jobs start only when the push's message starts with `chore(main): release `, the release PR's
+    squash merge. `build` and `reproduce` build the image with no write token, from clean caches, on amd64 and
+    arm64 runners, and check that the binary's `--version` is `vX.Y.Z`. ko stamps it from `VERSION`, which must
+    be set (`make image` passes the exact tag or nothing). `build` also checks the index holds exactly
+    linux/amd64 and linux/arm64/v8 and that ko wrote an SPDX 2.3 SBOM for each and for the index, and passes
+    publish the SBOMs' hash, since any job in the run could replace the artifact.
+  - The tag can never be moved or deleted, so the tag job waits until both builds pass and a `compare` job,
+    which fails the run if they differ, finds the same index digest; then it waits for the owner's approval.
+  - `publish` has no checkout and builds nothing. It pushes the build job's OCI layout as `vX.Y.Z` with
+    `skopeo --preserve-digests` and checks the registry digest, signs the index and every platform image with
+    cosign, attests provenance for the index and an SBOM for the index and for each platform image (ko's SPDX
+    documents), and publishes the release with the SBOMs, `image.txt` (the image reference with its digest) and
+    `SHA256SUMS`. It downloads the draft's assets and compares them and the notes with what it uploaded before
+    and after publishing, since anything holding `contents: write` can edit a draft. Only then does it move the
+    `vX.Y` and `vX` image tags, and label the release PR `autorelease: tagged`, without which release-please
+    opens no further release PR; it fails unless that is the PR's only `autorelease:` label. Registry
+    credentials live in `~/.docker/config.json`, the only place `actions/attest` reads them, and are deleted
+    when the job ends. A rerun reuses the tag and image when they match, replaces a draft release, and accepts
+    an already published release only if it passes the same comparison. The comparison also requires the
+    release to be authored by `github-actions[bot]` with the expected name, pre-release flag and draft state.
+  - Every release is signed by the same workflow identity, so a signature alone can't tell one release's image
+    from another's, and anything holding `contents: write` could publish a lookalike release on a new tag before
+    `publish` does. Verification therefore pins the image to the tag's commit, which `tags-locked` makes
+    permanent: the README resolves it from the tag and passes it to `cosign verify
+    --certificate-github-workflow-sha` and `gh attestation verify --source-digest`.
 - Release tags: GitHub doesn't accept the GitHub Actions integration as a tag-ruleset bypass actor on a
   personal-account repository, so a third GitHub App, `ses-lmtp-bridge-release`, creates them. It is the only
   bypass actor on the `tags-create` ruleset. No actor bypasses `tags-locked`, so moving or deleting a tag needs an
@@ -801,8 +830,13 @@ test/images/           test-only container images (the AWS emulator)
     that commit is on `main`; and it refuses a commit whose change touches `.github/workflows/`, so the App is
     never given the `workflows` permission.
   - Order: release-please opens and updates the release PR but creates no tag or GitHub release. The tag job runs
-    first. The publish job then works against the existing tag with `GITHUB_TOKEN` and never gets the release
-    token.
+    before anything is pushed. The publish job then works against the existing tag with `GITHUB_TOKEN` and never
+    gets the release token.
+  - The tag job checks, with `GITHUB_TOKEN` and before minting the App token, that the commit is on `main`, has
+    one parent, is the merge commit of exactly one merged PR from `release-please--branches--main` by the agent
+    App, still labelled `autorelease: pending` and titled `chore(main): release X.Y.Z`, and only adds or
+    modifies `CHANGELOG.md` and `.release-please-manifest.json` (no rename onto them), whose version gives the
+    tag name. The App token is used for the one call that creates the tag.
 - Reproducibility: CI builds the image twice from clean caches and compares digests.
 
 ## 9. Edge cases

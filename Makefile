@@ -42,7 +42,7 @@ build:
 
 # The image for this machine's architecture, loaded into the container engine as $(E2E_IMAGE).
 image:
-	KO_DOCKER_REPO=localhost/ses-lmtp-bridge scripts/ko build --bare --tags e2e --platform linux/$$($(GO) env GOARCH) \
+	VERSION='$(VERSION)' KO_DOCKER_REPO=localhost/ses-lmtp-bridge scripts/ko build --bare --tags e2e --platform linux/$$($(GO) env GOARCH) \
 		--push=false --tarball bin/image.tar ./cmd/ses-lmtp-bridge
 	$(ENGINE) load --input bin/image.tar
 

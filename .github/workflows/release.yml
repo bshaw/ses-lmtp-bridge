@@ -1,0 +1,506 @@
+name: release
+
+# Releases (design §8). On every push to main, release-please opens or updates the release PR; it
+# creates no tag and no GitHub release. When the push is that PR's squash merge:
+#
+#   build, reproduce   build the image twice from clean caches, with no write token (reproduce on
+#                      arm64), and check the stamped version, platforms and SBOMs
+#   tag                once both builds pass with the same digest and the owner approves the
+#                      release environment, checks that the commit is the release-please merge on
+#                      main and creates the tag with the release App
+#   publish            with GITHUB_TOKEN only: pushes the built image by digest, signs it, attests
+#                      provenance and SBOMs, publishes an immutable GitHub release on the existing
+#                      tag, then moves the vX.Y and vX image tags
+#
+# The release App's token can create any tag on any commit (the ruleset can't limit it), so the tag
+# job mints it, uses it for one API call, and has no checkout or build steps.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# `shell: bash` adds pipefail, which GitHub's default `bash -e {0}` lacks.
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/bshaw/ses-lmtp-bridge
+  RELEASE_BRANCH: release-please--branches--main
+  RELEASE_AUTHOR: ses-lmtp-bridge-agent[bot]
+
+jobs:
+  release-pr:
+    name: release-pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # A newer push supersedes an older run of this job.
+    concurrency:
+      group: release-pr
+      cancel-in-progress: true
+    environment: agent
+    permissions: {}
+    steps:
+      # The agent App opens the PR, so CI runs on it (a PR opened with GITHUB_TOKEN gets no checks).
+      # The token is limited to this repository, contents and pull requests.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
+
+  # The squash merge of the release PR has the PR's title as its whole message (repo settings), so
+  # this only decides whether to start; the tag job checks the commit itself.
+  build:
+    name: build
+    # Release runs can't overlap (release-please opens no release PR until the last is tagged), so
+    # these groups never wait in practice. Never cancelled: a release must finish.
+    concurrency:
+      group: release-build
+      cancel-in-progress: false
+    if: "startsWith(github.event.head_commit.message, 'chore(main): release ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # check out the code
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      linux_amd64: ${{ steps.build.outputs.linux_amd64 }}
+      linux_arm64_v8: ${{ steps.build.outputs.linux_arm64_v8 }}
+      sboms: ${{ steps.build.outputs.sboms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the image
+        id: build
+        run: |
+          version=$(jq -r '."."' .release-please-manifest.json)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::cannot read the version from .release-please-manifest.json"; exit 1
+          fi
+          VERSION="v$version" KO_DOCKER_REPO="$IMAGE" scripts/ko build --bare --push=false \
+            --oci-layout-path "$RUNNER_TEMP/release/oci" --sbom-dir "$RUNNER_TEMP/release/sbom" \
+            ./cmd/ses-lmtp-bridge
+          if [ "$(jq '.manifests | length' "$RUNNER_TEMP/release/oci/index.json")" != 1 ]; then
+            echo "::error::the image layout must hold one image index"; exit 1
+          fi
+          digest=$(jq -r '.manifests[0].digest' "$RUNNER_TEMP/release/oci/index.json")
+          # The binary must report the release version (`--version` prints "ses-lmtp-bridge vX.Y.Z").
+          got=$(podman run --rm --platform linux/amd64 --network none "oci:$RUNNER_TEMP/release/oci" --version)
+          if [ "$got" != "ses-lmtp-bridge v$version" ]; then
+            echo "::error::the amd64 binary reports '$got', not v$version"; exit 1
+          fi
+          # One image per platform; its SBOM is the file ko named after the platform. Checked here,
+          # before the tag job runs, because the tag can never be removed.
+          index="$RUNNER_TEMP/release/oci/blobs/sha256/${digest#sha256:}"
+          jq -r '.manifests[] | [.digest, (.platform | [.os, .architecture, .variant // empty] | join("-"))] | @tsv' \
+            "$index" > "$RUNNER_TEMP/platforms"
+          if [ "$(cut -f2 "$RUNNER_TEMP/platforms" | sort | tr '\n' ' ')" != "linux-amd64 linux-arm64-v8 " ]; then
+            echo "::error::the index must hold linux/amd64 and linux/arm64/v8"; exit 1
+          fi
+          for p in index linux-amd64 linux-arm64-v8; do
+            if [ "$(jq -r .spdxVersion "$RUNNER_TEMP/release/sbom/ses-lmtp-bridge-$p.spdx.json")" != SPDX-2.3 ]; then
+              echo "::error::no SPDX 2.3 SBOM for $p"; exit 1
+            fi
+          done
+          while IFS=$'\t' read -r d p; do
+            echo "${p//-/_}=$d" >> "$GITHUB_OUTPUT"
+          done < "$RUNNER_TEMP/platforms"
+          # Any job in this run could replace the artifact; publish checks the SBOMs against this.
+          echo "sboms=$(cd "$RUNNER_TEMP/release/sbom" && sha256sum -- * | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          # The tag job may wait days for the owner's approval (pending deployments last 30 days).
+          retention-days: 30
+          if-no-files-found: error
+
+  # A second build on the other architecture, from a clean cache; publish requires the same digest.
+  reproduce:
+    name: reproduce
+    concurrency:
+      group: release-reproduce
+      cancel-in-progress: false
+    if: "startsWith(github.event.head_commit.message, 'chore(main): release ')"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read # check out the code
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the image again
+        id: build
+        run: |
+          version=$(jq -r '."."' .release-please-manifest.json)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::cannot read the version from .release-please-manifest.json"; exit 1
+          fi
+          VERSION="v$version" KO_DOCKER_REPO="$IMAGE" scripts/ko build --bare --push=false \
+            --oci-layout-path "$RUNNER_TEMP/oci" ./cmd/ses-lmtp-bridge
+          if [ "$(jq '.manifests | length' "$RUNNER_TEMP/oci/index.json")" != 1 ]; then
+            echo "::error::the image layout must hold one image index"; exit 1
+          fi
+          got=$(podman run --rm --platform linux/arm64 --network none "oci:$RUNNER_TEMP/oci" --version)
+          if [ "$got" != "ses-lmtp-bridge v$version" ]; then
+            echo "::error::the arm64 binary reports '$got', not v$version"; exit 1
+          fi
+          echo "digest=$(jq -r '.manifests[0].digest' "$RUNNER_TEMP/oci/index.json")" >> "$GITHUB_OUTPUT"
+
+  # Fails the run when the two builds differ. (A false `if` on tag would only skip it, leaving a green
+  # run, and tag's own steps run only after the owner's approval.)
+  compare:
+    name: compare
+    concurrency:
+      group: release-compare
+      cancel-in-progress: false
+    needs: [build, reproduce]
+    if: "startsWith(github.event.head_commit.message, 'chore(main): release ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Compare the two builds' digests
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+          REPRODUCED: ${{ needs.reproduce.outputs.digest }}
+        run: |
+          if ! [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$DIGEST" != "$REPRODUCED" ]; then
+            echo "::error::not reproducible: build '$DIGEST', reproduce '$REPRODUCED'"; exit 1
+          fi
+
+  tag:
+    name: tag
+    concurrency:
+      group: release-tag
+      cancel-in-progress: false
+    # The tag can never be moved or deleted, so it waits for both builds to pass and agree.
+    needs: [compare]
+    if: "startsWith(github.event.head_commit.message, 'chore(main): release ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Limited to main; waits for the owner's approval. Holds the release App's key.
+    environment: release
+    permissions:
+      contents: read # read the commit, the compare result and the manifest
+      pull-requests: read # find the release PR this commit merged
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      pr: ${{ steps.check.outputs.pr }}
+    steps:
+      - name: Check the release commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          # On main: main is this commit or ahead of it.
+          status=$(gh api "repos/$REPO/compare/main...$SHA" --jq .status)
+          [ "$status" = identical ] || [ "$status" = behind ] || fail "$SHA is not on main (compare: $status)"
+          # The squash merge of the agent's release-please PR into main, still marked pending.
+          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '
+            [.[] | select(.merged_at != null and .merge_commit_sha == env.SHA
+              and .base.ref == "main" and .head.ref == env.RELEASE_BRANCH
+              and .head.repo.full_name == env.REPO and .user.login == env.RELEASE_AUTHOR
+              and any(.labels[]; .name == "autorelease: pending"))] |
+            if length == 1 then .[0].number else empty end')
+          [ -n "$pr" ] || fail "$SHA is not the merge of a pending release-please PR"
+          # It changes only the changelog and the manifest, so nothing else (a workflow above all)
+          # rides on the release tag. A commit listing holds at most 300 files: two or fewer is complete.
+          commit=$(gh api "repos/$REPO/commits/$SHA")
+          [ "$(jq '.parents | length' <<<"$commit")" = 1 ] || fail "$SHA is not a squash merge"
+          # A rename onto CHANGELOG.md would hide the file it came from.
+          [ "$(jq '[.files[] | select((.status != "modified" and .status != "added") or has("previous_filename"))]
+            | length' <<<"$commit")" = 0 ] || fail "$SHA renames, removes or copies a file"
+          files=$(jq -r '.files[].filename' <<<"$commit" | sort)
+          case "$files" in
+            CHANGELOG.md|.release-please-manifest.json|$'.release-please-manifest.json\nCHANGELOG.md') ;;
+            *) fail "$SHA changes files other than CHANGELOG.md and .release-please-manifest.json" ;;
+          esac
+          version=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$REPO/contents/.release-please-manifest.json?ref=$SHA" | jq -r '."."')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the manifest's version is not X.Y.Z"
+          title=$(gh api "repos/$REPO/pulls/$pr" --jq .title)
+          [ "$title" = "chore(main): release $version" ] || fail "PR #$pr's title doesn't name $version"
+          {
+            echo "version=$version"
+            echo "pr=$pr"
+          } >> "$GITHUB_OUTPUT"
+      # Minted only after the checks, for this repository and contents alone; revoked when the job ends.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ secrets.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+      - name: Create the tag
+        env:
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad tag name"; exit 1; }
+          # A rerun finds its own tag; any other object under that name is an error.
+          if ref=$(gh api "repos/$REPO/git/ref/tags/$tag" 2>/dev/null); then
+            if [ "$(jq -r '.object.type + " " + .object.sha' <<<"$ref")" != "commit $SHA" ]; then
+              echo "::error::$tag already exists and doesn't point at $SHA"; exit 1
+            fi
+            echo "$tag already points at $SHA"
+          else
+            GH_TOKEN=$RELEASE_TOKEN gh api -X POST "repos/$REPO/git/refs" \
+              -f ref="refs/tags/$tag" -f sha="$SHA" > /dev/null
+            echo "Created $tag at $SHA"
+          fi
+
+  publish:
+    name: publish
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    needs: [build, reproduce, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # create and publish the release
+      packages: write # push the image to GHCR
+      id-token: write # sign it with cosign and attest it (keyless, Sigstore)
+      attestations: write # store the attestations
+      pull-requests: write # mark the release PR tagged, so release-please opens the next one
+    # GH_TOKEN goes only to the steps that call the API or log in, not to the third-party actions.
+    env:
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      VERSION: ${{ needs.tag.outputs.version }}
+      PR: ${{ needs.tag.outputs.pr }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+      REPRODUCED: ${{ needs.reproduce.outputs.digest }}
+      AMD64: ${{ needs.build.outputs.linux_amd64 }}
+      ARM64: ${{ needs.build.outputs.linux_arm64_v8 }}
+      SBOMS: ${{ needs.build.outputs.sboms }}
+    # No checkout and no build: this job only pushes the layout the build job made.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Check the layout against both builds
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          for d in "$DIGEST" "$AMD64" "$ARM64"; do
+            [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || fail "bad digest from build: $d"
+          done
+          [ "$DIGEST" = "$REPRODUCED" ] || fail "not reproducible: build $DIGEST, reproduce $REPRODUCED"
+          oci="$RUNNER_TEMP/release/oci"
+          [ "$(jq -c '[.manifests[].digest]' "$oci/index.json")" = "[\"$DIGEST\"]" ] || fail "the layout is not $DIGEST"
+          index="$oci/blobs/sha256/${DIGEST#sha256:}"
+          [ "sha256:$(sha256sum "$index" | cut -d' ' -f1)" = "$DIGEST" ] || fail "the index blob doesn't match $DIGEST"
+          got=$(jq -r '.manifests[] | [.digest, (.platform | [.os, .architecture, .variant // empty] | join("-"))] | @tsv' \
+            "$index" | sort -k2)
+          [ "$got" = "$(printf '%s\tlinux-amd64\n%s\tlinux-arm64-v8' "$AMD64" "$ARM64")" ] \
+            || fail "the index's platform images differ from the build job's"
+          [ "$(cd "$RUNNER_TEMP/release/sbom" && sha256sum -- * | sha256sum | cut -d' ' -f1)" = "$SBOMS" ] \
+            || fail "the SBOMs differ from the build job's"
+      # actions/attest reads registry credentials only from ~/.docker/config.json (@sigstore/oci
+      # ignores DOCKER_CONFIG), so every step that talks to GHCR shares that file. The last step
+      # deletes it.
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          mkdir -p "$HOME/.docker"
+          chmod 0700 "$HOME/.docker"
+          printf '%s' "$GH_TOKEN" |
+            skopeo login --authfile "$HOME/.docker/config.json" --username "$ACTOR" --password-stdin ghcr.io
+      - name: Push and sign the image
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          export DOCKER_CONFIG="$HOME/.docker" # for cosign
+          auth="$DOCKER_CONFIG/config.json"
+          # A rerun may find vX.Y.Z already pushed, but only with this digest.
+          if raw=$(skopeo inspect --authfile "$auth" --raw "docker://$IMAGE:v$VERSION" 2>/dev/null); then
+            [ "sha256:$(printf '%s' "$raw" | sha256sum | cut -d' ' -f1)" = "$DIGEST" ] \
+              || fail "$IMAGE:v$VERSION already exists with another digest"
+          fi
+          skopeo copy --authfile "$auth" --all --preserve-digests --digestfile "$RUNNER_TEMP/pushed" \
+            "oci:$RUNNER_TEMP/release/oci" "docker://$IMAGE:v$VERSION"
+          [ "$(cat "$RUNNER_TEMP/pushed")" = "$DIGEST" ] || fail "the registry holds $(cat "$RUNNER_TEMP/pushed"), not $DIGEST"
+          cosign sign --yes --recursive "$IMAGE@$DIGEST"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.DIGEST }}
+          push-to-registry: true
+          create-storage-record: false # storage records need an organization-owned repository
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: ${{ runner.temp }}/release/sbom/ses-lmtp-bridge-index.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.AMD64 }}
+          sbom-path: ${{ runner.temp }}/release/sbom/ses-lmtp-bridge-linux-amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.ARM64 }}
+          sbom-path: ${{ runner.temp }}/release/sbom/ses-lmtp-bridge-linux-arm64-v8.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          tag="v$VERSION"
+          assets="$RUNNER_TEMP/assets"
+          mkdir "$assets"
+          cp "$RUNNER_TEMP"/release/sbom/*.spdx.json "$assets/"
+          echo "$IMAGE:$tag@$DIGEST" > "$assets/image.txt"
+          (cd "$assets" && sha256sum -- * > SHA256SUMS)
+          # The notes: this version's changelog section, then how to verify the image.
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$REPO/contents/CHANGELOG.md?ref=$SHA" |
+            V="${VERSION//./\\.}" awk '
+              # release-please writes "## [X.Y.Z](compare link) (date)", or "## X.Y.Z (date)" for the first.
+              /^##?# \[?[0-9]+\.[0-9]+\.[0-9]+\]?[ (]/ { if (found) exit; if ($0 ~ "^##?# \\[?" ENVIRON["V"] "\\]?[ (]") { found = 1; next } }
+              found { print }' > "$RUNNER_TEMP/notes.md"
+          [ -s "$RUNNER_TEMP/notes.md" ] || fail "CHANGELOG.md has no section for $VERSION"
+          cat >> "$RUNNER_TEMP/notes.md" <<EOF
+
+          ## Image
+
+          \`$IMAGE:$tag@$DIGEST\` (also tagged \`$tag\`), for linux/amd64 and linux/arm64.
+          Check its signature and provenance before you deploy it. Both commands pin the build to
+          \`$SHA\`, the commit the \`$tag\` tag points at, so an older signed image can't pass as this one:
+
+          \`\`\`sh
+          cosign verify --certificate-identity https://github.com/$REPO/.github/workflows/release.yml@refs/heads/main \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \\
+            --certificate-github-workflow-sha $SHA $IMAGE@$DIGEST
+          gh attestation verify oci://$IMAGE@$DIGEST --repo $REPO \\
+            --signer-workflow $REPO/.github/workflows/release.yml --source-ref refs/heads/main \\
+            --source-digest $SHA
+          \`\`\`
+
+          See the README for the SBOMs and the release assets.
+          EOF
+          # Anyone with contents: write can edit a draft. Download every asset and compare it, and the
+          # notes, with what this job wrote, before publishing and again after (a published release
+          # can't change). Downloading doesn't rely on GitHub reporting a digest for draft assets.
+          names=$(cd "$assets" && printf '%s\n' * | sort)
+          # 0.x releases are pre-releases.
+          prerelease=false
+          [ "${VERSION%%.*}" = 0 ] && prerelease=true
+          # check DRAFT: DRAFT is the expected draft state, true or false.
+          check() {
+            got=$(gh api "repos/$REPO/releases/$id")
+            [ "$(jq -r .draft <<<"$got")" = "$1" ] || fail "release $tag: expected draft=$1"
+            # Anyone with contents: write could publish a lookalike release on the tag first.
+            [ "$(jq -r '[.author.login, .name, (.prerelease | tostring)] | join(" ")' <<<"$got")" = \
+              "github-actions[bot] $tag $prerelease" ] || fail "the release for $tag wasn't made by this workflow"
+            [ "$(jq -r '.assets[].name' <<<"$got" | sort)" = "$names" ] || fail "the release's assets aren't the ones this job made"
+            while IFS=$'\t' read -r aid name digest; do
+              sum=$(gh api -H 'Accept: application/octet-stream' "repos/$REPO/releases/assets/$aid" | sha256sum | cut -d' ' -f1)
+              [ "$sum" = "$(sha256sum "$assets/$name" | cut -d' ' -f1)" ] || fail "the release's $name differs"
+              [ "$digest" = none ] || [ "$digest" = "sha256:$sum" ] || fail "GitHub's digest for $name differs"
+            done < <(jq -r '.assets[] | [.id, .name, (.digest // "none")] | @tsv' <<<"$got")
+            [ "$(jq -r .body <<<"$got")" = "$(cat "$RUNNER_TEMP/notes.md")" ] || fail "the release notes differ"
+            [ "$(jq -r '.target_commitish' <<<"$got")" = main ] || [ "$(jq -r '.target_commitish' <<<"$got")" = "$SHA" ] \
+              || fail "the release targets $(jq -r .target_commitish <<<"$got")"
+          }
+          # $tag is vX.Y.Z (checked by the tag job), so it is safe inside the jq program.
+          release_id() { gh api "repos/$REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$tag\") | .id"; }
+          old=$(release_id)
+          old_draft=none
+          if [ -n "$old" ]; then
+            [[ $old =~ ^[0-9]+$ ]] || fail "more than one release for $tag"
+            old_draft=$(gh api "repos/$REPO/releases/$old" --jq .draft)
+          fi
+          if [ "$old_draft" = false ]; then
+            # A rerun after publishing: the published release must be this job's, then carry on.
+            id=$old
+            check false
+            echo "$tag was already published"
+          else
+            # A failed run may have left a draft; replace it.
+            case "$old_draft" in
+              none) ;;
+              true) gh api -X DELETE "repos/$REPO/releases/$old" ;;
+              *) fail "cannot read release $old's draft state" ;;
+            esac
+            pre=()
+            [ "$prerelease" = true ] && pre=(--prerelease)
+            gh release create "$tag" --repo "$REPO" --verify-tag --draft "${pre[@]}" --title "$tag" \
+              --notes-file "$RUNNER_TEMP/notes.md" "$assets"/*
+            id=$(release_id)
+            [[ $id =~ ^[0-9]+$ ]] || fail "cannot find the one draft release for $tag"
+            check true
+            gh api -X PATCH "repos/$REPO/releases/$id" -F draft=false > /dev/null
+            check false
+          fi
+          echo "Released [$tag](https://github.com/$REPO/releases/tag/$tag): \`$IMAGE:$tag@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+      # The moving tags change only once the image is signed, attested and released.
+      - name: Move the vX.Y and vX image tags
+        run: |
+          IFS=. read -r major minor _ <<<"$VERSION"
+          for t in "v$major.$minor" "v$major"; do
+            skopeo copy --authfile "$HOME/.docker/config.json" --all --preserve-digests \
+              "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$t"
+          done
+      - name: Mark the release PR tagged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/$REPO/issues/$PR/labels" -f 'labels[]=autorelease: tagged' > /dev/null
+          # A rerun finds the label already gone; the check below catches any other failure.
+          gh api -X DELETE "repos/$REPO/issues/$PR/labels/autorelease:%20pending" > /dev/null 2>&1 || true
+          labels=$(gh api "repos/$REPO/issues/$PR/labels" \
+            --jq '[.[].name | select(startswith("autorelease: "))] | sort | join(",")')
+          if [ "$labels" != "autorelease: tagged" ]; then
+            echo "::error::PR #$PR is labelled '$labels', so release-please would open no more release PRs"; exit 1
+          fi
+      - name: Log out of GHCR
+        if: always()
+        run: rm -f "$HOME/.docker/config.json"

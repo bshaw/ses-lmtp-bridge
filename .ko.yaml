@@ -15,6 +15,9 @@ builds:
       - -trimpath
       - -buildvcs=true
       - -mod=readonly
+    # VERSION must be set, even to nothing: ko fails on a missing key. The release workflow sets vX.Y.Z;
+    # an empty value leaves Go's VCS pseudo-version.
     ldflags:
       - -s
       - -w
+      - -X main.version={{.Env.VERSION}}
