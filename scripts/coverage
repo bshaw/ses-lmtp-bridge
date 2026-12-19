@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Checks a unit-test coverage profile (`make test` writes bin/cover.out) against coverage-thresholds.txt
+# (design §10); `make cover` runs this. Every production package in the profile (every package outside
+# internal/testutil/ and test/; `go test -coverprofile` lists untested packages too) must be in the
+# thresholds file, and every package there must have statements in the profile, so a new package can't go
+# unchecked. The binary must import nothing from the excluded paths. Coverage is truncated, not rounded, to
+# one decimal place before it's compared, so 99.96% never passes for 100%; `go test -cover` rounds, so it can
+# show 0.1 more.
+#
+# It catches honest regressions. It is not a security control: the tests that write the profile are PR code,
+# which runs first and could fake it, so a pass is never evidence that a PR is safe.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+profile=${1:-$root/bin/cover.out}
+thresholds=$root/coverage-thresholds.txt
+module=$(cd -- "$root" && go list -m)
+
+if [ ! -s "$profile" ]; then
+  echo "coverage: no profile at $profile; run make test first" >&2
+  exit 1
+fi
+
+# The exclusions below assume the binary doesn't ship that code.
+while IFS= read -r pkg; do
+  case $pkg in
+    "$module/internal/testutil" | "$module/internal/testutil/"* | "$module/test" | "$module/test/"*)
+      echo "coverage: the binary imports $pkg, which the coverage check excludes" >&2
+      exit 1
+      ;;
+  esac
+done < <(cd -- "$root" && go list -deps -f '{{.ImportPath}}' ./cmd/ses-lmtp-bridge)
+
+awk -v module="$module/" '
+  # The thresholds file: "<package> <percent>", # comments and blank lines.
+  FNR == NR {
+    sub(/#.*/, "")
+    if (NF == 0) next
+    if (NF != 2 || $2 !~ /^[0-9]+(\.[0-9])?$/ || $2 > 100 || ($1 in want)) {
+      printf "coverage: bad thresholds line %d\n", FNR > "/dev/stderr"; bad = 1; next
+    }
+    want[$1] = $2
+    if ($1 != "total") order[++n] = $1
+    next
+  }
+  FNR == 1 {
+    if ($0 !~ /^mode: /) { print "coverage: not a coverage profile" > "/dev/stderr"; bad = 1; exit }
+    next
+  }
+  {
+    # <module>/<package>/<file>.go:<start>,<end> <statements> <count>
+    file = $1; sub(/:[^:]*$/, "", file)
+    if (NF != 3 || index(file, module) != 1 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
+      printf "coverage: unexpected profile line %d\n", FNR > "/dev/stderr"; bad = 1; exit
+    }
+    pkg = substr(file, length(module) + 1); sub(/\/[^\/]*$/, "", pkg)
+    if (pkg ~ /^(internal\/testutil|test)(\/|$)/) next
+    # A block can appear once per test binary that covers it; it counts once, as covered if any run hit it.
+    if (!($1 in seen)) { seen[$1] = 1; stmts[pkg] += $2; all += $2 }
+    if ($3 > 0 && !($1 in hit)) { hit[$1] = 1; covered[pkg] += $2; allCovered += $2 }
+  }
+  function pct(c, s) { return s == 0 ? 0 : int(c * 1000 / s) / 10 }
+  function check(name, c, s,    got) {
+    got = pct(c, s)
+    if (s == 0) { printf "FAIL %-24s no statements in the profile\n", name; bad = 1; return }
+    if (got < want[name]) { printf "FAIL %-24s %5.1f%% < %s%%\n", name, got, want[name]; bad = 1; return }
+    printf "ok   %-24s %5.1f%% >= %s%%\n", name, got, want[name]
+  }
+  END {
+    if (bad) exit 1
+    if (!("total" in want)) { print "coverage: thresholds lack a total line" > "/dev/stderr"; exit 1 }
+    for (pkg in stmts) if (!(pkg in want)) { printf "FAIL %-24s not in coverage-thresholds.txt\n", pkg; bad = 1 }
+    for (i = 1; i <= n; i++) check(order[i], covered[order[i]], stmts[order[i]])
+    check("total", allCovered, all)
+    exit bad
+  }
+' "$thresholds" "$profile"

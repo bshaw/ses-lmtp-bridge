@@ -26,16 +26,18 @@ A change that weakens an invariant, or its test, is wrong even if every check is
 
 ## Commands
 
-- `make lint test build`: `go mod tidy -diff`, `go vet`, `go fix -diff`, golangci-lint (`.golangci.yml`, formatters
-  included), race-enabled tests and a static, stripped build. This is exactly what CI's `go` job runs; integration
-  and e2e targets join it as they land. `scripts/golangci-lint` installs the pinned linter on first use after
-  verifying the release and its build provenance, so it needs `gh` logged in. Fix lint findings; don't silence
-  them. A `//nolint` needs a named linter and a reason, and `scripts/lint-policy` rejects it for the privacy,
-  dependency and security linters: those exceptions go in `.golangci.yml`, which the owner reviews.
+- `make lint test cover build`: `go mod tidy -diff`, `go vet`, `go fix -diff`, golangci-lint (`.golangci.yml`,
+  formatters included), race-enabled tests, a check of their coverage against `coverage-thresholds.txt` and a
+  static, stripped build. This is exactly what CI's `go` job runs; integration and e2e targets join it as they
+  land. `scripts/golangci-lint` installs the pinned linter on first use after verifying the release and its build
+  provenance, so it needs `gh` logged in. Fix lint findings; don't silence them. A `//nolint` needs a named linter
+  and a reason, and `scripts/lint-policy` rejects it for the privacy, dependency and security linters: those
+  exceptions go in `.golangci.yml`, which the owner reviews. Coverage doesn't drop. A floor in
+  `coverage-thresholds.txt` changes, up or down, only in a gate-file PR (propose a raise in an issue).
 - `scripts/repo-settings --check`: compare live GitHub settings with `.github/repo-settings.json`. Owner only, with
   an admin token, and only from a clean checkout of `origin/main`. Never run it from a PR branch.
 - shellcheck, using the image CI pins in `.github/workflows/ci.yml` (a different local version can disagree):
-  `podman run --rm --security-opt label=disable -v "$PWD:/mnt:ro" <image@digest from ci.yml> scripts/repo-settings scripts/golangci-lint scripts/ko scripts/lint-policy tools/agent-commit/agent-commit`
+  `podman run --rm --security-opt label=disable -v "$PWD:/mnt:ro" <image@digest from ci.yml> scripts/repo-settings scripts/golangci-lint scripts/ko scripts/lint-policy scripts/coverage tools/agent-commit/agent-commit`
 
 ## How to work
 

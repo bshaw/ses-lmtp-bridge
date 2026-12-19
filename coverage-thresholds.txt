@@ -1,0 +1,19 @@
+# Minimum unit-test statement coverage, in percent, checked by `make cover` (scripts/coverage) against the
+# profile `make test` writes (design §10). Every production package (outside internal/testutil/ and test/)
+# must be listed; "total" is all of them together, unit tests only, so a lower bound on the merged coverage
+# §10 asks for. Core packages stay at 100; the others are floors at their current coverage, a ratchet kept
+# by hand. This is a gate file: a floor changes, up or down, only in an owner-approved gate-file PR.
+total                   95
+cmd/ses-lmtp-bridge     90.6
+internal/address        100
+internal/awsclient      100
+internal/bridge         100
+internal/config         100
+internal/lmtp           100
+internal/mailbox        100
+internal/objstore       100
+internal/obs            97.2
+internal/pqtls          100
+internal/progress       100
+internal/queue          100
+internal/sesnotify      100

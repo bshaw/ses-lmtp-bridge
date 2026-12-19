@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# `make lint test build` runs exactly what the ci workflow's go job runs; `make integration` and `make e2e`
-# run its integration and e2e jobs, which need podman or docker (design §10).
+# `make lint test cover build` runs exactly what the ci workflow's go job runs; `make integration` and
+# `make e2e` run its integration and e2e jobs, which need podman or docker (design §10).
 
 GO      ?= go
 # Stamp a version only on an exact release tag; otherwise Go records a VCS pseudo-version itself.
@@ -13,9 +13,9 @@ export GOFLAGS
 ENGINE     ?= $(or $(SESLMTP_CONTAINER_ENGINE),$(if $(shell command -v podman),podman,docker))
 E2E_IMAGE  := localhost/ses-lmtp-bridge:e2e
 
-.PHONY: all lint test build integration image e2e
+.PHONY: all lint test cover build integration image e2e
 
-all: lint test build
+all: lint test cover build
 
 lint:
 	$(GO) mod tidy -diff
@@ -26,7 +26,12 @@ lint:
 	scripts/lint-policy
 
 test:
-	$(GO) test -race -shuffle=on -count=1 ./...
+	mkdir -p bin
+	$(GO) test -race -shuffle=on -count=1 -coverprofile=bin/cover.out ./...
+
+# Checks the profile `make test` wrote against coverage-thresholds.txt (design §10).
+cover:
+	scripts/coverage bin/cover.out
 
 integration:
 	$(GO) test -tags integration -race -shuffle=on -count=1 ./...
