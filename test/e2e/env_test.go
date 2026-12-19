@@ -74,6 +74,7 @@ type env struct {
 	sns *sns.Client
 
 	queueURL, dlqURL, topicARN string
+	queueARN, dlqARN           string
 	metrics                    string // the bridge's METRICS_ADDR
 	bridge                     *container.Container
 }
@@ -105,16 +106,14 @@ func newEnv(t *testing.T, p dovecot.Profile, raw bool) *env {
 	if _, err := e.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)}); err != nil {
 		t.Fatalf("CreateBucket: %v", err)
 	}
-	var dlqARN string
-	e.dlqURL, dlqARN = e.createQueue("e2e-dlq", map[string]string{
+	e.dlqURL, e.dlqARN = e.createQueue("e2e-dlq", map[string]string{
 		"MessageRetentionPeriod": strconv.Itoa(retention),
 	})
-	var queueARN string
-	e.queueURL, queueARN = e.createQueue("e2e-inbound", map[string]string{
+	e.queueURL, e.queueARN = e.createQueue("e2e-inbound", map[string]string{
 		"MessageRetentionPeriod": strconv.Itoa(retention),
 		"VisibilityTimeout":      strconv.Itoa(visibility),
 		"RedrivePolicy": fmt.Sprintf(`{"deadLetterTargetArn":%q,"maxReceiveCount":"%d"}`,
-			dlqARN, maxReceiveCount),
+			e.dlqARN, maxReceiveCount),
 	})
 	topic, err := e.sns.CreateTopic(ctx, &sns.CreateTopicInput{Name: aws.String("e2e-inbound")})
 	if err != nil {
@@ -124,7 +123,7 @@ func newEnv(t *testing.T, p dovecot.Profile, raw bool) *env {
 	// Only this topic may send to the queue: the control that stands in for SNS signatures (design §2.1).
 	policy := fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow",`+
 		`"Principal":{"Service":"sns.amazonaws.com"},"Action":"sqs:SendMessage","Resource":%q,`+
-		`"Condition":{"ArnEquals":{"aws:SourceArn":%q}}}]}`, queueARN, e.topicARN)
+		`"Condition":{"ArnEquals":{"aws:SourceArn":%q}}}]}`, e.queueARN, e.topicARN)
 	if _, err := e.sqs.SetQueueAttributes(ctx, &sqs.SetQueueAttributesInput{
 		QueueUrl: aws.String(e.queueURL), Attributes: map[string]string{"Policy": policy},
 	}); err != nil {
@@ -135,7 +134,7 @@ func newEnv(t *testing.T, p dovecot.Profile, raw bool) *env {
 		attrs["RawMessageDelivery"] = "true"
 	}
 	if _, err := e.sns.Subscribe(ctx, &sns.SubscribeInput{
-		TopicArn: topic.TopicArn, Protocol: aws.String("sqs"), Endpoint: aws.String(queueARN),
+		TopicArn: topic.TopicArn, Protocol: aws.String("sqs"), Endpoint: aws.String(e.queueARN),
 		Attributes: attrs, ReturnSubscriptionArn: true,
 	}); err != nil {
 		t.Fatalf("Subscribe: %v", err)
@@ -343,15 +342,19 @@ type message struct {
 	sender     string
 	recipients []string
 	body       string
+	// tagging, if set, is the object's tag set as a URL query string, as if an earlier notification wrote it.
+	tagging string
 }
 
 // receive stores m as SES's S3 action would and publishes its Received notification to the topic.
 func (e *env) receive(m message) {
 	e.t.Helper()
 	key := keyPrefix + m.id
-	if _, err := e.s3.PutObject(e.t.Context(), &s3.PutObjectInput{
-		Bucket: aws.String(bucket), Key: aws.String(key), Body: strings.NewReader(m.body),
-	}); err != nil {
+	in := &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), Body: strings.NewReader(m.body)}
+	if m.tagging != "" {
+		in.Tagging = aws.String(m.tagging)
+	}
+	if _, err := e.s3.PutObject(e.t.Context(), in); err != nil {
 		e.t.Fatalf("PutObject: %v", err)
 	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
@@ -395,6 +398,22 @@ func (e *env) objectExists(id string) bool {
 	}
 	e.t.Fatalf("HeadObject: %v", err)
 	return false
+}
+
+// tags returns the message's object's tags as a map.
+func (e *env) tags(id string) map[string]string {
+	e.t.Helper()
+	got, err := e.s3.GetObjectTagging(e.t.Context(), &s3.GetObjectTaggingInput{
+		Bucket: aws.String(bucket), Key: aws.String(keyPrefix + id),
+	})
+	if err != nil {
+		e.t.Fatalf("GetObjectTagging: %v", err)
+	}
+	m := make(map[string]string, len(got.TagSet))
+	for _, t := range got.TagSet {
+		m[aws.ToString(t.Key)] = aws.ToString(t.Value)
+	}
+	return m
 }
 
 // queueDepth returns the visible and in-flight message counts of a queue.
