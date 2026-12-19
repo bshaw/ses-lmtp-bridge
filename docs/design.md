@@ -934,12 +934,13 @@ message of only such recipients completes.
   mutants for `NoSuchKey` treated as done without `completed`, an ignored h8 mismatch, an ignored hold tag, sending
   past the declared SIZE, and a same-process redrive that must reach the DLQ again; `gremlins` efficacy ≥ 90%; a
   hand-written classification table test; a reflection-leak test on `Address` with `fmt`; the canary in the
-  unit suite and in `test/e2e`, where the built image takes canaries through a delivery under `retain`, a
-  temporary failure retried until SQS moves it, and a set of permanent failures (unknown recipient, an RCPT
-  rejection, a recipient that fails the grammar, missing, empty and encrypted objects, virus and spam verdicts,
-  a permanent quota reply, `config_conflict`, `tag_capacity`, unsupported and undecodable notifications); a
-  positive control proves the checker catches each encoding it looks for (hex, URL escaping, base64 and base32 at
-  every alignment, plain text in any case). `too_large` isn't covered there yet.
+  unit suite and in `test/e2e`, where the built image takes canaries through a delivery under `retain`,
+  temporary failures retried until SQS moves them (a `4xx` reply; a connection reset mid-body, an EOF where the
+  greeting should be and a refused dial), and a set of permanent failures (unknown recipient, an RCPT rejection,
+  a recipient that fails the grammar, missing, empty and encrypted objects, virus and spam verdicts, a permanent
+  quota reply, `too_large` against the advertised `SIZE` and against `MAX_MESSAGE_BYTES`, `config_conflict`,
+  `tag_capacity`, unsupported and undecodable notifications); a positive control proves the checker catches each
+  encoding it looks for (hex, URL escaping, base64 and base32 at every alignment, plain text in any case).
 - **Resources and artefacts:** a bounded-heap test at 40 MB; an e2e kill test asserting the grace-period bound
   (§3.11); an uninstrumented smoke e2e on the release digest; integration tests asserting the SDK's S3 checksum
   defaults.
