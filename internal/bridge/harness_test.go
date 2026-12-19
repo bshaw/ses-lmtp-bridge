@@ -567,11 +567,7 @@ func deliveredTags(t *testing.T, body string, n int, base []progress.Tag, indice
 // readTags interprets the fake object's tags for body.
 func (e *env) readTags(body string, n int) progress.Progress {
 	e.t.Helper()
-	p, err := progress.Read(e.obj.currentTags(), digest(e.t, body), n)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	return p
+	return progress.Read(e.obj.currentTags(), digest(e.t, body), n)
 }
 
 func delivered(p progress.Progress) []int {

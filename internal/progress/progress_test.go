@@ -43,11 +43,7 @@ func members(s Set) []int {
 
 func read(t *testing.T, tags []Tag, n int) Progress {
 	t.Helper()
-	p, err := Read(tags, h8, n)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return Read(tags, h8, n)
 }
 
 func TestMaxIndices(t *testing.T) {
@@ -138,19 +134,32 @@ func TestEncodeGolden(t *testing.T) {
 	}
 }
 
+// panicValue returns what f panics with, or nil.
+func panicValue(f func()) (v any) {
+	defer func() { v = recover() }()
+	f()
+	return nil
+}
+
+// Bad arguments panic with the bare sentinel, which carries no input, from Read and from Merge.
 func TestReadArguments(t *testing.T) {
 	t.Parallel()
-	for _, d := range []string{"", "0123abc", "0123abcde", "0123ABCD", "0123abcg", "0123abc.", "0123abc:", "0123abc/", "0123abc`"} {
-		if _, err := Read(nil, d, 1); !errors.Is(err, ErrDigest) {
-			t.Errorf("Read(digest %q) error = %v, want ErrDigest", d, err)
+	secret := []Tag{{Key: "alice@example.com", Value: "alice@example.com"}}
+	check := func(name string, f func(), want error) {
+		t.Helper()
+		// Same identity and same text, as in TestErrorsAreSentinels.
+		v := panicValue(f)
+		if err, ok := v.(error); !ok || !errors.Is(err, want) || err.Error() != want.Error() {
+			t.Errorf("%s panicked with %v, want the bare sentinel %v", name, v, want)
 		}
 	}
-	if _, err := Read(nil, h8, 0); !errors.Is(err, ErrSize) {
-		t.Errorf("Read(n=0) error = %v, want ErrSize", err)
+	for _, d := range []string{"", "0123abc", "0123abcde", "0123ABCD", "0123abcg", "0123abc.", "0123abc:", "0123abc/", "0123abc`", "alice@example.com"} {
+		check(fmt.Sprintf("Read(digest %q)", d), func() { Read(secret, d, 1) }, ErrDigest)
 	}
-	if _, err := Read(nil, h8, MaxIndices+1); !errors.Is(err, ErrSize) {
-		t.Errorf("Read(n=MaxIndices+1) error = %v, want ErrSize", err)
-	}
+	check("Read(n=0)", func() { Read(secret, h8, 0) }, ErrSize)
+	check("Read(n=MaxIndices+1)", func() { Read(secret, h8, MaxIndices+1) }, ErrSize)
+	check("Merge(bad digest)", func() { _, _, _ = Merge(secret, "alice@example.com", set(t, 1), MergeOptions{}) }, ErrDigest)
+	check("Merge(zero Set)", func() { _, _, _ = Merge(secret, h8, Set{}, MergeOptions{}) }, ErrSize)
 }
 
 func TestRead(t *testing.T) {
@@ -356,12 +365,7 @@ func TestMergeErrors(t *testing.T) {
 	if _, _, err := Merge([]Tag{{Key: KeyProgress, Value: other + ".AA"}}, h8, set(t, 1), MergeOptions{}); !errors.Is(err, ErrConflict) {
 		t.Errorf("conflict: error = %v, want ErrConflict", err)
 	}
-	if _, _, err := Merge(nil, "bad", set(t, 1), MergeOptions{}); !errors.Is(err, ErrDigest) {
-		t.Errorf("bad digest: error = %v, want ErrDigest", err)
-	}
-	if _, _, err := Merge(nil, h8, Set{}, MergeOptions{}); !errors.Is(err, ErrSize) {
-		t.Errorf("zero Set: error = %v, want ErrSize", err)
-	}
+	// Bad arguments panic: TestReadArguments.
 	// Another list's tag is never replaced, even when its bitmap is malformed or the wrong size for ours.
 	for _, cur := range [][]Tag{
 		{{Key: KeyProgress, Value: other + ".QB"}},
@@ -498,9 +502,9 @@ func TestRealDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := Read(tags, d, 2)
-	if err != nil || p.Conflict || p.Unreadable || !slices.Equal(members(p.Delivered), []int{1}) {
-		t.Fatalf("round trip = %+v, %v", p, err)
+	p := Read(tags, d, 2)
+	if p.Conflict || p.Unreadable || !slices.Equal(members(p.Delivered), []int{1}) {
+		t.Fatalf("round trip = %+v", p)
 	}
 }
 
@@ -554,7 +558,6 @@ func TestErrorsAreSentinels(t *testing.T) {
 	conflict := []Tag{{Key: secret, Value: secret}, {Key: KeyProgress, Value: other + ".AA"}}
 	full := append(foreignTags(9), Tag{Key: secret, Value: secret})
 	merge := func(cur []Tag, d string, s Set) error { _, _, err := Merge(cur, d, s, MergeOptions{}); return err }
-	read := func(d string, n int) error { _, err := Read([]Tag{{Key: secret, Value: secret}}, d, n); return err }
 	tests := []struct {
 		name string
 		err  error
@@ -562,10 +565,6 @@ func TestErrorsAreSentinels(t *testing.T) {
 	}{
 		{"Merge conflict", merge(conflict, h8, set(t, 1)), ErrConflict},
 		{"Merge capacity", merge(full, h8, set(t, 1)), ErrCapacity},
-		{"Merge digest", merge(nil, secret, set(t, 1)), ErrDigest},
-		{"Merge size", merge(nil, h8, Set{}), ErrSize},
-		{"Read digest", read(secret, 1), ErrDigest},
-		{"Read size", read(h8, MaxIndices+1), ErrSize},
 		{"CheckCapacity", CheckCapacity(full, true), ErrCapacity},
 		{"AddHold", func() error { _, err := AddHold(append(foreignTags(9), conflict[0])); return err }(), ErrCapacity},
 	}

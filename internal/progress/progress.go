@@ -206,15 +206,16 @@ type Progress struct {
 // (design §3.7). The caller adds the other condition, a perm_failed index.
 func (p Progress) BlocksDeletion() bool { return p.Unreadable || p.Held || p.Conflict }
 
-// Read interprets tags for a notification whose recipient digest is h8 and which has n recipients. The error
-// is only for bad arguments (ErrDigest, ErrSize); whatever the tags hold is reported in Progress.
-func Read(tags []Tag, h8 string, n int) (Progress, error) {
+// Read interprets tags for a notification whose recipient digest is h8 and which has n recipients; whatever the
+// tags hold is reported in Progress. Bad arguments are the caller's bug, which sesnotify's checks rule out, so
+// they panic: a malformed h8 with ErrDigest, an n outside 1 to MaxIndices with ErrSize.
+func Read(tags []Tag, h8 string, n int) Progress {
 	if !validDigest(h8) {
-		return Progress{}, ErrDigest
+		panic(ErrDigest)
 	}
 	delivered, err := NewSet(n)
 	if err != nil {
-		return Progress{}, err
+		panic(err)
 	}
 	p := Progress{Delivered: delivered}
 	seen := map[string]bool{}
@@ -242,7 +243,7 @@ func Read(tags []Tag, h8 string, n int) (Progress, error) {
 			p.Unreadable = true
 		}
 	}
-	return p, nil
+	return p
 }
 
 // readProgress decodes the progress tag value v into p.
@@ -295,12 +296,9 @@ type MergeOptions struct {
 //
 // Merge also returns what current says (Read), even with ErrConflict or ErrCapacity: the caller bases its
 // completion decision (BlocksDeletion) on this fresh read, not on an earlier one, so a hold or unknown version
-// added since is honoured.
+// added since is honoured. Bad arguments panic as they do in Read.
 func Merge(current []Tag, h8 string, delivered Set, o MergeOptions) ([]Tag, Progress, error) {
-	p, err := Read(current, h8, delivered.Len())
-	if err != nil {
-		return nil, Progress{}, err
-	}
+	p := Read(current, h8, delivered.Len())
 	if p.Conflict {
 		return nil, p, ErrConflict
 	}

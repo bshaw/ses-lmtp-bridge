@@ -257,11 +257,7 @@ func (a *attempt) process(ctx context.Context, drop bool) {
 		a.objectError(ctx, opGetTags, err)
 		return
 	}
-	prog, err := progress.Read(tags, a.h8, len(a.n.Recipients))
-	if err != nil { // Only for bad arguments, which sesnotify rules out.
-		a.temporary(ctx)
-		return
-	}
+	prog := progress.Read(tags, a.h8, len(a.n.Recipients))
 	if prog.Conflict {
 		ctx, cancel := a.settleCtx(ctx)
 		defer cancel()
@@ -515,12 +511,8 @@ func (a *attempt) writeTags(ctx context.Context, newly progress.Set, final bool)
 		a.recordError(ctx, opGetTags, err, newly)
 		return progress.Progress{}, false
 	}
-	prog, err := progress.Read(cur, a.h8, newly.Len())
-	switch {
-	case err != nil: // Only for bad arguments, which sesnotify rules out.
-		a.unrecorded(ctx, newly)
-		return prog, false
-	case prog.Conflict:
+	prog := progress.Read(cur, a.h8, newly.Len())
+	if prog.Conflict {
 		a.conflict(ctx, cur)
 		return prog, false
 	}
