@@ -1,0 +1,5 @@
+# actionlint 1.7.12 doesn't know the GitHub-hosted ubuntu-26.04 label yet; listing it here stops
+# the unknown-label error. Remove it once the pinned actionlint knows the label.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
