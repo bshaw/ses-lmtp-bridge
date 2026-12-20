@@ -782,7 +782,10 @@ test/images/           test-only container images (the AWS emulator)
 
 - `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=true`, version stamped via ldflags, `-mod=readonly`.
 - Image built with **ko** onto `gcr.io/distroless/static-debian13:nonroot`, pinned by digest. One multi-arch
-  manifest for `linux/amd64` (`GOAMD64=v1`) and `linux/arm64` (`GOARM64=v8.0`). No UPX.
+  manifest for `linux/amd64` (`GOAMD64=v1`) and `linux/arm64` (`GOARM64=v8.0`). No UPX. `scripts/ko build`
+  annotates the index and each platform image with `org.opencontainers.image.source` (this repository, replacing
+  the distroless source the platform images inherit), `org.opencontainers.image.revision` (the commit) and, when
+  `VERSION` is set, `org.opencontainers.image.version`.
 - Binary size is measured once the code exists; CI then fails on growth of more than 5% over the recorded budget
   unless the budget file (owner-reviewed) is raised.
 - Releases: release-please maintains the release PR; publishing (draft release, ko build and push by digest,

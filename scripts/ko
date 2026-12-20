@@ -24,6 +24,35 @@ fi
 if [[ ${1-} == --install-only ]]; then
   exit 0
 fi
+# `build` names this repository as the image's source on the index and on each platform image, replacing the
+# distroless source the platform images would inherit, and records the commit and, when VERSION is set, the
+# version. Both are fixed by the commit, so the build stays reproducible. ko has no .ko.yaml setting for
+# annotations; setting them here keeps every build of a commit, the release's and the README's, the same.
+# Only `build` is annotated: ko's other image-building commands (publish, resolve, apply, create, run) are
+# not, so use `build`.
+if [[ ${1-} == build ]]; then
+  # ko splits flag values on commas, so VERSION must be a plain version.
+  if [[ -n ${VERSION-} && ! $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+    echo "ko: VERSION must be empty or vX.Y.Z" >&2
+    exit 1
+  fi
+  # The commit must be this repository's own, not one from GIT_DIR or from a repository around it.
+  top=$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$root" rev-parse --show-toplevel)
+  if [[ $top != "$(cd -- "$root" && pwd -P)" ]]; then
+    echo "ko: $root is not a git checkout of its own" >&2
+    exit 1
+  fi
+  revision=$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$root" rev-parse --verify HEAD)
+  annotations=(
+    --image-annotation org.opencontainers.image.source=https://github.com/bshaw/ses-lmtp-bridge
+    --image-annotation "org.opencontainers.image.revision=$revision"
+  )
+  if [[ -n ${VERSION-} ]]; then
+    annotations+=(--image-annotation "org.opencontainers.image.version=$VERSION")
+  fi
+  set -- build "${annotations[@]}" "${@:2}"
+fi
+
 # The base image comes only from the repo's .ko.yaml, whose pin CI verifies: an inherited setting can't
 # replace it, and ko fails rather than fall back to its own default base when the file is missing, whatever
 # the working directory.
