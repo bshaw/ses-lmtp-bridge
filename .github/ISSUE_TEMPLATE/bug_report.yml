@@ -19,6 +19,24 @@ body:
       label: What happened, and what did you expect?
     validations:
       required: true
+  - type: input
+    id: region
+    attributes:
+      label: AWS region
+      placeholder: us-east-1
+  - type: input
+    id: lmtp
+    attributes:
+      label: LMTP server, version and OpenSSL version
+      placeholder: Dovecot 2.4.5, OpenSSL 3.5.10
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings (redacted)
+      description: >-
+        The environment variables you set, and the shape of your mailbox map. Replace queue URLs, ARNs, bucket
+        names, host names and addresses with example values, and leave out credentials entirely.
+      render: text
   - type: textarea
     id: logs
     attributes:
