@@ -476,7 +476,13 @@ jobs:
             [ "$prerelease" = true ] && pre=(--prerelease)
             gh release create "$tag" --repo "$REPO" --verify-tag --draft "${pre[@]}" --title "$tag" \
               --notes-file "$RUNNER_TEMP/notes.md" "$assets"/*
-            id=$(release_id)
+            # The release list can take a moment to show a new draft, and to drop the one deleted
+            # above; wait for exactly one release other than that one.
+            for _ in {1..10}; do
+              id=$(release_id | grep -vxF "${old:-none}" || true)
+              [[ $id =~ ^[0-9]+$ ]] && break
+              sleep 3
+            done
             [[ $id =~ ^[0-9]+$ ]] || fail "cannot find the one draft release for $tag"
             check true
             gh api -X PATCH "repos/$REPO/releases/$id" -F draft=false > /dev/null
