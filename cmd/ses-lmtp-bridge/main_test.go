@@ -106,7 +106,10 @@ func TestUsageSettings(t *testing.T) {
 	got := stdout.String()
 	for _, s := range config.Settings() {
 		want := "\n  " + s.Name + "\n    \t" + s.Doc + "\n"
-		if s.Default != "" {
+		switch {
+		case s.Required:
+			want = "\n  " + s.Name + " (required)\n    \t" + s.Doc + "\n"
+		case s.Default != "":
 			want = "\n  " + s.Name + " (default " + s.Default + ")\n    \t" + s.Doc + "\n"
 		}
 		if !strings.Contains(got, want) {

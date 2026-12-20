@@ -544,8 +544,9 @@ connecting to AWS exits 0, since nothing has been received. `terminationGracePer
 
 - Environment variables, plus a YAML file (`CONFIG_FILE`) for the mailbox map (§3.3). Every optional setting has a
   documented default; `--help` prints them and `--check-config` validates them and the queues (§3.10), then exits.
-  `internal/config` is the single source of truth, and `docs/configuration.md` will be generated from it. Start-up
-  reports every invalid setting at once, by name, never quoting a value; the map file is cited by line (§9 case 32).
+  `internal/config` is the single source of truth: `docs/configuration.md` is generated from it, and a unit test
+  fails when the file is stale. Start-up reports every invalid setting at once, by name, never quoting a value; the
+  map file is cited by line (§9 case 32).
 - An empty variable is the same as an unset one, for every setting. So an empty `S3_KEY_PREFIX` means no prefix
   check, which is available only for a rule with a prefix. Booleans are exactly `true` or `false`; durations are Go
   durations (`30s`, `15m`).

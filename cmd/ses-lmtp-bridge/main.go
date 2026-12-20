@@ -116,7 +116,10 @@ func printUsage(fs *flag.FlagSet, w io.Writer) {
 	fmt.Fprintln(w, "\nEnvironment (an empty variable is the same as an unset one):")
 	for _, s := range config.Settings() {
 		fmt.Fprintf(w, "  %s", s.Name)
-		if s.Default != "" {
+		switch {
+		case s.Required:
+			fmt.Fprint(w, " (required)")
+		case s.Default != "":
 			fmt.Fprintf(w, " (default %s)", s.Default)
 		}
 		fmt.Fprintf(w, "\n    \t%s\n", s.Doc)

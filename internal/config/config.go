@@ -203,16 +203,17 @@ func (e *SettingError) Unwrap() error { return e.Err }
 
 // Setting documents one environment variable, for --help and docs/configuration.md.
 type Setting struct {
-	Name    string
-	Default string // "" for none
-	Doc     string
+	Name     string
+	Default  string // "" for none
+	Doc      string
+	Required bool
 }
 
 // Settings returns every setting in documentation order.
 func Settings() []Setting {
 	out := make([]Setting, len(settings))
 	for i, s := range settings {
-		out[i] = Setting{Name: s.name, Default: s.def, Doc: s.doc}
+		out[i] = Setting{Name: s.name, Default: s.def, Doc: s.doc, Required: s.required}
 	}
 	return out
 }
@@ -234,11 +235,12 @@ const (
 
 var settings = []setting{
 	{
-		name: "SQS_QUEUE_URL", required: true, doc: "URL of the SQS standard queue SNS delivers SES notifications to.",
+		name: "SQS_QUEUE_URL", required: true, doc: "URL of the SQS standard queue (not FIFO) SNS delivers SES notifications to: " +
+			"https://<host>/<12-digit account>/<name>.",
 		set: func(l *loader, v string) error { return l.queueURL(&l.c.QueueURL, &l.queue, v) },
 	},
 	{
-		name: "DLQ_URL", required: true, doc: "URL of the queue's dead-letter queue, also its redrive target.",
+		name: "DLQ_URL", required: true, doc: "URL of the queue's dead-letter queue, in the same account and region, also its redrive target.",
 		set: func(l *loader, v string) error { return l.queueURL(&l.c.DLQURL, &l.dlq, v) },
 	},
 	{
@@ -253,7 +255,7 @@ var settings = []setting{
 	},
 	{
 		name: "S3_LIFECYCLE_DAYS", required: true,
-		doc: "Days the bucket's lifecycle rule keeps an object. Start-up checks it against the queues' retention.",
+		doc: "Days the bucket's lifecycle rule keeps an object (1 to 36,500). Start-up checks it against the queues' retention.",
 		set: func(l *loader, v string) error { return intRange(&l.c.S3LifecycleDays, v, 1, 36500) },
 	},
 	{
@@ -267,7 +269,8 @@ var settings = []setting{
 		},
 	},
 	{
-		name: "S3_KEY_PREFIX", doc: "The S3 action's object key prefix; a notification stating another is rejected.",
+		name: "S3_KEY_PREFIX", doc: "The S3 action's object key prefix. Set it whenever the rule has one: a key the notification names without " +
+			"a prefix gets this one, and a notification stating another is rejected.",
 		set: func(l *loader, v string) error {
 			if !sesnotify.ValidKeyPrefix(v) {
 				return ErrKeyPrefix
@@ -295,12 +298,13 @@ var settings = []setting{
 		set: func(l *loader, v string) error { return intRange(&l.c.MaxMessages, v, 1, maxSQSBatch) },
 	},
 	{
-		name: "MAX_MESSAGE_BYTES", def: "50331648", doc: "Largest object delivered, in bytes (1 to 2^40); larger is too_large.",
+		name: "MAX_MESSAGE_BYTES", def: "50331648", doc: "Largest object delivered, in bytes (1 to 2^40); larger is too_large. The default, 48 MiB, is SES's " +
+			"40 MB limit plus headroom for the headers it adds.",
 		set: func(l *loader, v string) error { return int64Range(&l.c.MaxMessageBytes, v, 1, 1<<40) },
 	},
 	{
 		name: "LRU_SIZE", def: "10000",
-		doc: "Completed messages remembered: 100 to 10,000,000, and at least CONCURRENCY × MAX_MESSAGES.",
+		doc: "Objects whose progress is remembered in memory: 100 to 10,000,000, and at least CONCURRENCY × MAX_MESSAGES.",
 		set: func(l *loader, v string) error { return intRange(&l.c.LRUSize, v, defaultLRUFloor, 10_000_000) },
 	},
 	{
@@ -315,7 +319,8 @@ var settings = []setting{
 	},
 	{
 		name: "LIVENESS_WINDOW", def: "10m",
-		doc: "/healthz fails when no ReceiveMessage call has succeeded for this long (1m to 24h, and longer than AWS_BACKOFF_CAP + 20s).",
+		doc: "/healthz fails when neither a ReceiveMessage call nor a visibility extension has succeeded for this long " +
+			"(1m to 24h, and longer than AWS_BACKOFF_CAP + 20s).",
 		set: func(l *loader, v string) error { return durRange(&l.c.LivenessWindow, v, time.Minute, 24*time.Hour) },
 	},
 	{
@@ -328,7 +333,8 @@ var settings = []setting{
 		set: func(l *loader, v string) error { return durRange(&l.c.PostDotTimeout, v, 2*time.Second, time.Hour) },
 	},
 	{
-		name: "COMPLETION_POLICY", def: "delete", doc: "delete or retain a completed object.",
+		name: "COMPLETION_POLICY", def: "delete", doc: "delete removes a completed object (every recipient delivered or dropped by policy); retain tags it " +
+			"seslmtp-state=delivered and leaves it to the lifecycle rule.",
 		set: func(l *loader, v string) error {
 			return choice(&l.c.Completion, v, map[string]Completion{"delete": Delete, "retain": Retain})
 		},
@@ -355,7 +361,8 @@ var settings = []setting{
 	},
 	{
 		name: "UNKNOWN_RECIPIENT_POLICY", def: "deliver_known",
-		doc: "Recipients the map doesn't know: deliver_known, dlq or drop.",
+		doc: "Recipients the map doesn't know: deliver_known delivers the rest and sends these to the DLQ; dlq sends the " +
+			"whole message to the DLQ, delivering no one; drop (discouraged) drops them.",
 		set: func(l *loader, v string) error {
 			p, err := mailbox.ParsePolicy(v)
 			if err != nil {
@@ -404,7 +411,7 @@ var settings = []setting{
 		set: (*loader).caFile,
 	},
 	{
-		name: "LMTP_TLS_SERVER_NAME", doc: "Name verified in the LMTP server's certificate. Default: the LMTP_ADDR host.",
+		name: "LMTP_TLS_SERVER_NAME", doc: "Name or IP address verified in the LMTP server's certificate. Default: the LMTP_ADDR host.",
 		set: func(l *loader, v string) error {
 			if net.ParseIP(v) == nil && !validHostname(v) {
 				return ErrServerName
@@ -415,7 +422,7 @@ var settings = []setting{
 	},
 	{
 		name: "LMTP_TLS_GROUPS", def: "X25519MLKEM768",
-		doc: "Comma-separated key exchanges: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024.",
+		doc: "Comma-separated key exchanges: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024. Nothing else is accepted.",
 		set: (*loader).groups,
 	},
 	{
@@ -453,7 +460,7 @@ var settings = []setting{
 		set: func(l *loader, v string) error { return durRange(&l.c.LMTP.PostDotTimeout, v, time.Second, time.Hour) },
 	},
 	{
-		name: "QUOTA_POLICY", def: "temporary", doc: "A 5xx over-quota reply: temporary or permanent. A 4xx is always temporary.",
+		name: "QUOTA_POLICY", def: "temporary", doc: "A 5xx over-quota reply: temporary (retried) or permanent (DLQ, reason quota). A 4xx is always temporary.",
 		set: func(l *loader, v string) error {
 			return choice(&l.c.LMTP.QuotaPermanent, v, map[string]bool{"temporary": false, "permanent": true})
 		},

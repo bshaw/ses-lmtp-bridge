@@ -207,97 +207,21 @@ An unknown recipient at the bridge then means the rule and the map disagree, whi
 
 ## Configuration reference
 
-All settings are environment variables. An empty variable counts as unset. Booleans are exactly `true` or `false`;
-durations are Go durations (`30s`, `15m`, `12h`). Start-up reports every invalid setting at once, by name. The
-design's [§4](design.md#4-configuration-and-deployment-contract) has the full rules; `--help` prints the same list
-from the code.
+[configuration.md](configuration.md) lists every setting with its default and effect. It is generated from the
+code, the same list `--help` prints. The required ones are `SQS_QUEUE_URL`, `DLQ_URL`, `S3_LIFECYCLE_DAYS`,
+`CONFIG_FILE` and `LMTP_ADDR`; the [quick start](#quick-start) shows them together. Some notes that the list
+can't hold:
 
-### Required
-
-| Setting | Effect |
-|---|---|
-| `SQS_QUEUE_URL` | The SQS standard queue SNS delivers SES notifications to: `https://<host>/<12-digit account>/<name>`, not `.fifo`. |
-| `DLQ_URL` | Its dead-letter queue: in the same account and region, and the source queue's redrive target. |
-| `S3_LIFECYCLE_DAYS` | Days the bucket's lifecycle rule keeps an object (1 to 36,500). The bridge can't read the rule, so you declare it; start-up checks it against the queues ([Retention](#retention)). |
-| `CONFIG_FILE` | Path of the mailbox map. |
-| `LMTP_ADDR` | The LMTP server's `host:port`. Always TLS. |
-
-### AWS and notifications
-
-| Setting | Default | Effect |
-|---|---|---|
-| `AWS_REGION` | from the queue URLs | Needed only when the queue URLs don't name a region (a VPC endpoint, for example). Every region named must agree. |
-| `S3_BUCKET` | any | Only accept notifications for this bucket. |
-| `S3_KEY_PREFIX` | none | The SES S3 action's object key prefix. **Set it whenever the rule has a prefix**: SES notifications usually name the object without its prefix, so the bridge adds this one. |
-| `SNS_TOPIC_ARN` | any | Only accept notifications from this topic. |
-
-`S3_BUCKET` and `SNS_TOPIC_ARN` are defence in depth behind IAM and the queue policy. A notification that fails
-one goes to the DLQ as `unsupported_notification`.
-
-AWS credentials come from the SDK's default chain: environment variables, web identity (a projected Kubernetes
-service-account token), ECS or EKS Pod Identity container credentials, or instance metadata. Start-up refuses
-`credential_process` (including the IAM Roles Anywhere helper) and SSO or `aws login` sessions, and
-`AWS_CA_BUNDLE`: put a private CA in `SSL_CERT_FILE` instead. `HTTPS_PROXY` works with CONNECT tunnels.
-
-### Polling, limits and timing
-
-| Setting | Default | Effect |
-|---|---|---|
-| `CONCURRENCY` | `1` | Messages processed at once (1 to 100). |
-| `MAX_MESSAGES` | `CONCURRENCY`, at most 10 | Messages per `ReceiveMessage` call (1 to 10). |
-| `MAX_MESSAGE_BYTES` | `50331648` (48 MiB) | Largest object delivered; a larger one goes to the DLQ as `too_large`. |
-| `LRU_SIZE` | `10000` | Objects remembered in memory (100 to 10,000,000, and at least `CONCURRENCY` × `MAX_MESSAGES`). |
-| `BACKOFF_CAP` | `15m` | Longest wait before retrying a temporary failure (1s to 12h). Part of the retry horizon ([Retention](#retention)). |
-| `AWS_BACKOFF_CAP` | `1m` | Longest wait after a failed SQS receive (1s to 15m). |
-| `LIVENESS_WINDOW` | `10m` | `/healthz` fails when no receive or visibility extension has succeeded for this long (1m to 24h, and more than `AWS_BACKOFF_CAP` + 20s). |
-| `SHUTDOWN_TIMEOUT` | `25s` | Time to finish the message in flight after SIGTERM (1s to 1h). |
-| `POST_DOT_TIMEOUT` | `20s` | Time to read the LMTP replies and record the results once a message is sent, even during shutdown (2s to 1h). |
-
-### Policies
-
-| Setting | Default | Values and effect |
-|---|---|---|
-| `COMPLETION_POLICY` | `delete` | `delete` removes a fully delivered object; `retain` tags it `seslmtp-state=delivered` and leaves it to the lifecycle rule. |
-| `UNKNOWN_RECIPIENT_POLICY` | `deliver_known` | `deliver_known` delivers known recipients and sends the rest to the DLQ (`unknown_recipient`); `dlq` delivers nothing if any recipient is unknown; `drop` (discouraged) drops unknown recipients. |
-| `VIRUS_VERDICT_POLICY` | `dlq` | SES virus verdict `FAIL`: `dlq`, `deliver` or `drop`. |
-| `SPAM_VERDICT_POLICY` | `deliver` | SES spam verdict `FAIL`: `deliver` (let Sieve sort it) or `dlq`. |
-| `QUOTA_POLICY` | `temporary` | A `5xx` over-quota reply: `temporary` (retry) or `permanent` (DLQ, `quota`). A `4xx` is always temporary. |
-| `TRACE_HEADER` | `false` | Add `X-SES-Bridge-Id: <SES message ID>` to delivered messages. |
-
-### Mailbox map
-
-| Setting | Default | Effect |
-|---|---|---|
-| `SUBADDRESS_DELIMITER` | `+` | Delimiter characters, from ``!#$%&'*+-/=?^_`{\|}~``, or `none` to turn subaddressing off. |
-| `PRESERVE_DETAIL` | `true` | Re-attach a recipient's detail to its target. |
-| `LOCAL_PART_CASE_SENSITIVE` | `false` | Compare local parts exactly instead of ignoring ASCII case. |
-| `DEDUPE` | `true` | Deliver once to recipients that resolve to the same address. |
-
-### LMTP
-
-| Setting | Default | Effect |
-|---|---|---|
-| `LMTP_TLS_MODE` | `tls` | `tls` (implicit TLS) or `starttls`. |
-| `LMTP_TLS_CA_FILE` | system roots | PEM CA bundle that verifies the server. |
-| `LMTP_TLS_SERVER_NAME` | the `LMTP_ADDR` host | Name (or IP address) verified in the server's certificate. |
-| `LMTP_TLS_GROUPS` | `X25519MLKEM768` | Comma-separated: `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`. Nothing else is accepted. |
-| `LMTP_TLS_CERT_FILE`, `LMTP_TLS_KEY_FILE` | none | PEM client certificate and key, together or not at all. |
-| `LMTP_HELO_NAME` | `localhost` | Domain sent in `LHLO`. |
-| `LMTP_CONNECT_TIMEOUT` | `10s` | TCP connect and TLS handshake (1s to 1h). |
-| `LMTP_COMMAND_TIMEOUT` | `30s` | Each command and its reply (1s to 1h). |
-| `LMTP_DATA_TIMEOUT` | `60s` | Base time to send a message, plus its size over `LMTP_MIN_DATA_RATE` (1s to 1h). |
-| `LMTP_MIN_DATA_RATE` | `65536` | Slowest send rate allowed, in bytes per second. |
-| `LMTP_POST_DOT_TIMEOUT` | `10s` | Time for the replies after the message is sent; at most half of `POST_DOT_TIMEOUT`. |
-
-### Endpoints and logging
-
-| Setting | Default | Effect |
-|---|---|---|
-| `METRICS_ADDR` | `:9090` | Listen address for `/metrics`, `/healthz` and `/readyz`. |
-| `DEBUG_PPROF` | off | A loopback address such as `127.0.0.1:6060` for CPU and runtime profiles. |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
-
-Files (`CONFIG_FILE` and the TLS files) are read once at start-up, at most 1 MiB each.
+- `S3_KEY_PREFIX`: **set it whenever the S3 action has a prefix.** SES notifications usually name the object
+  without its prefix, so the bridge adds this one.
+- `S3_BUCKET` and `SNS_TOPIC_ARN` are defence in depth behind IAM and the queue policy. A notification that fails
+  one goes to the DLQ as `unsupported_notification`.
+- `BACKOFF_CAP` is part of the retry horizon that start-up checks against the queues ([Retention](#retention)).
+- AWS credentials come from the SDK's default chain: environment variables, web identity (a projected Kubernetes
+  service-account token), ECS or EKS Pod Identity container credentials, or instance metadata. Start-up refuses
+  `credential_process` (including the IAM Roles Anywhere helper) and SSO or `aws login` sessions, and
+  `AWS_CA_BUNDLE` or a shared-config `ca_bundle`: put a private CA in `SSL_CERT_FILE` instead. `HTTPS_PROXY` works with CONNECT tunnels.
+- Files (`CONFIG_FILE` and the TLS files) are read once at start-up, at most 1 MiB each.
 
 ## AWS setup
 
