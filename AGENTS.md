@@ -52,6 +52,11 @@ A change that weakens an invariant, or its test, is wrong even if every check is
 - **Commits go through `tools/agent-commit`**, which creates them through GitHub's API so they are signed as the
   agent App. Never `git push`; the agent has no push credential. Stage your changes, then run
   `tools/agent-commit/agent-commit -m "type(scope): subject"` on a branch (never `main`).
+- **Never rebase, amend or force-push a PR branch.** Every commit on it must stay signed (`agent-commit`'s, the
+  owner's, or GitHub's update-branch merge commit), because `main` requires signed commits and a rewritten commit
+  is unsigned (#31). A PR doesn't need to be up to date to merge. If it really needs changes from `main` (a
+  conflict, or a CI or lint change it depends on), run `gh pr update-branch <n>` without `--rebase`: GitHub signs
+  the merge commit, and the squash merge drops it.
 - **Gate files change only when the owner asks** (`docs/design.md` has its own rule, below). Gate files are every
   path listed in [CODEOWNERS](CODEOWNERS) apart from the bootstrap `*` line. That covers `.github/`, `.claude/`,
   `tools/`, `scripts/`, every `AGENTS.md` and `CLAUDE.md`, licences, tool configuration (Renovate, linters,
