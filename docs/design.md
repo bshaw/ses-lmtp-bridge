@@ -827,8 +827,9 @@ test/images/           test-only container images (the AWS emulator)
   admin to change that ruleset first. The App holds only `contents: write` and `metadata: read` and is installed on
   this repository alone. Its key lives in the `release` environment, which is limited to `main` and needs the
   owner's approval.
-  - The ruleset can't limit which commit or name the App tags: anyone holding its token can create any tag on any
-    object in the repository, a fork PR's commit included. The workflow enforces the rest: it mints the token and
+  - The rulesets can't limit which commit the App tags, and `tags-v-only` (which no actor bypasses) limits its
+    names only to `v*`: anyone holding its token can create such a tag on any object in the repository, a fork
+    PR's commit included. The workflow enforces the rest: it mints the token and
     creates the tag in a job of its own with no checkout or build steps; it creates only a tag matching
     `^v[0-9]+\.[0-9]+\.[0-9]+$`, only on the release-please merge commit, and only after the compare API shows
     that commit is on `main`; and it refuses a commit whose change touches `.github/workflows/`, so the App is

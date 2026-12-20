@@ -1,5 +1,5 @@
 {
-  "_comment": "Desired GitHub settings for this repo. Applied and checked for drift by scripts/repo-settings (owner, from a clean origin/main checkout). Bootstrap stage: 1 owner approval; ci-ok is the required check, accepted only from GitHub Actions (integration 15368), until the reviewer App's gate check joins it. Not managed here yet: the CodeQL Autofix setting and Dependabot malware alerts (UI-only toggle; the script prints UNCHECKED). tags-create has one bypass actor, the release App (ses-lmtp-bridge-release, App ID 6302494), whose key lives only in the owner-approved release environment: GitHub rejects the GitHub Actions integration as a bypass actor on a personal repo. tags-locked has none, so no one can move or delete a tag.",
+  "_comment": "Desired GitHub settings for this repo. Applied and checked for drift by scripts/repo-settings (owner, from a clean origin/main checkout). Bootstrap stage: 1 owner approval; ci-ok is the required check, accepted only from GitHub Actions (integration 15368), until the reviewer App's gate check joins it. Not managed here yet: the CodeQL Autofix setting and Dependabot malware alerts (UI-only toggle; the script prints UNCHECKED). tags-create has one bypass actor, the release App (ses-lmtp-bridge-release, App ID 6302494), whose key lives only in the owner-approved release environment: GitHub rejects the GitHub Actions integration as a bypass actor on a personal repo. tags-locked has none, so no one can move or delete a tag. tags-v-only has none either, so even the release App can create only v* tags (#66); the release workflow still checks the full vX.Y.Z name and the commit.",
   "repo": "bshaw/ses-lmtp-bridge",
   "settings": {
     "default_branch": "main",
@@ -181,6 +181,27 @@
           "bypass_mode": "always"
         }
       ],
+      "rules": [
+        {
+          "type": "creation"
+        }
+      ]
+    },
+    {
+      "name": "tags-v-only",
+      "target": "tag",
+      "enforcement": "active",
+      "conditions": {
+        "ref_name": {
+          "include": [
+            "~ALL"
+          ],
+          "exclude": [
+            "refs/tags/v*"
+          ]
+        }
+      },
+      "bypass_actors": [],
       "rules": [
         {
           "type": "creation"
