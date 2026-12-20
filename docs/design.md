@@ -556,7 +556,8 @@ connecting to AWS exits 0, since nothing has been received. `terminationGracePer
   the URLs spell the host.
 - **AWS:** `AWS_REGION` is never defaulted: unset, it comes from the queue URLs' hosts (`sqs.<region>.amazonaws.com`,
   `.amazonaws.com.cn`, or `<region>.queue.amazonaws.com`; host case and an explicit port don't matter), and it's
-  required when neither names one (a VPC endpoint or an emulator). Every region named must agree. `S3_BUCKET`,
+  required when neither names one (a VPC endpoint or an emulator). Every region named must agree. S3 uses the same
+  region, so the bucket must be in the queues' region, although SES allows a bucket elsewhere. `S3_BUCKET`,
   `S3_KEY_PREFIX` and `SNS_TOPIC_ARN` are the optional allowlists of §2.2.
 - **Polling and limits:** `CONCURRENCY` (default 1, at most 100), `MAX_MESSAGES` (1 to 10; default `CONCURRENCY`, at
   most 10), `MAX_MESSAGE_BYTES` (default 48 MiB: SES's 40 MB plus headroom for its added headers; at most 2⁴⁰),
