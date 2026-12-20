@@ -7,6 +7,10 @@
 #     code-owned, so an exception there would bypass the owner; it belongs in .golangci.yml, which is.
 #  2. Positive control: every forbidigo rule still fires. scripts/lint-canary uses each banned call on a
 #     line marked "want forbidigo"; golangci-lint must report exactly those lines.
+#  3. No build constraints in production code: no //go:build or // +build line and no GOOS or GOARCH
+#     file-name suffix outside _test.go files, internal/testutil/ and test/ (#62). The tests and the
+#     coverage gate build one configuration (race, linux/amd64, no tags); a constrained file could ship
+#     in the binary untested and unseen by `make cover`.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -21,6 +25,29 @@ if git grep -n -I -i -E \
   -e 'nolint:([^/]*[^a-z0-9_/-])?(all|depguard|forbidigo|gas|gosec|nolintlint|sloglint)([^a-z0-9_-]|$)' \
   -- '*.go' ':!scripts/lint-canary/'; then
   echo "lint-policy: these linters can't be silenced with //nolint; ask the owner for a .golangci.yml exclusion" >&2
+  status=1
+fi
+
+production=('*.go' ':!*_test.go' ':!internal/testutil/' ':!test/')
+if git grep --untracked -n -I -E -e '^[[:space:]]*//[[:space:]]*(go:build|\+build)' -- "${production[@]}"; then
+  echo "lint-policy: build constraints aren't allowed in production code (#62)" >&2
+  status=1
+fi
+# go/build's own lists of the OS and arch names it treats as file-name suffixes, a superset of
+# `go tool dist list`. A failed `go env` or a missing file stops the script; an empty list is reported.
+syslist=$(go env GOROOT)/src/internal/syslist/syslist.go
+known() {
+  sed -n "/^var $1 = map/,/^}/p" "$syslist" | { grep -oE '^[[:space:]]*"[a-z0-9]+"' || true; } |
+    tr -d ' \t"' | paste -sd'|'
+}
+oses=$(known KnownOS)
+arches=$(known KnownArch)
+[[ -n $oses && -n $arches ]] || { echo "lint-policy: no OS or arch names in $syslist" >&2; exit 1; }
+# Like go/build: cut the base name at its first dot, drop a _test suffix, then look for _GOOS, _GOARCH
+# or _GOOS_GOARCH at the end. NUL-separated, so git never quotes an unusual path out of the match.
+suffix="(^|/)[^/.]*_($oses|$arches)(_($arches))?(_test)?\.[^/]*\$"
+if git ls-files -z -co --exclude-standard -- "${production[@]}" | grep -zE "$suffix" | tr '\0' '\n' | grep .; then
+  echo "lint-policy: GOOS and GOARCH file-name suffixes aren't allowed in production code (#62)" >&2
   status=1
 fi
 
