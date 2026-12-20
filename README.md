@@ -57,9 +57,19 @@ one, find the platform image's digest in the index (for example
 `--predicate-type https://spdx.dev/Document/v2.3`.
 
 The build is reproducible: the release workflow builds the image twice, on amd64 and arm64 runners, and
-publishes only if the digests match. To rebuild it yourself, check out the tag and run
-`VERSION=vX.Y.Z KO_DOCKER_REPO=ghcr.io/bshaw/ses-lmtp-bridge scripts/ko build --bare --push=false --oci-layout-path /tmp/oci ./cmd/ses-lmtp-bridge`
-with the Go version in `go.mod`; the digest in `/tmp/oci/index.json` matches the release's.
+publishes only if the digests match. To rebuild it yourself, with the Go version in `go.mod`, fetch only the
+commit the tag points at. Leave the tags out: Go stamps the binary with the module version, which it reads from
+a tag on the commit, and the release was built before its tag existed.
+
+```sh
+commit=$(gh api repos/bshaw/ses-lmtp-bridge/git/ref/tags/vX.Y.Z --jq .object.sha)
+git init ses-lmtp-bridge && cd ses-lmtp-bridge
+git fetch --depth 1 --no-tags https://github.com/bshaw/ses-lmtp-bridge.git "$commit"
+git checkout FETCH_HEAD
+VERSION=vX.Y.Z KO_DOCKER_REPO=ghcr.io/bshaw/ses-lmtp-bridge \
+  scripts/ko build --bare --push=false --oci-layout-path /tmp/oci ./cmd/ses-lmtp-bridge
+jq -r '.manifests[0].digest' /tmp/oci/index.json   # the digest in the release's image.txt
+```
 
 ## Contributing
 
