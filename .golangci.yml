@@ -92,6 +92,13 @@ linters:
             - github.com/aws/aws-sdk-go-v2/
             - github.com/aws/smithy-go$
             - github.com/aws/smithy-go/
+        # Test helpers (fixed CAs, fake servers, containers) never reach the binary (#23). scripts/coverage also
+        # checks the binary's import graph; this rule catches the import at lint time.
+        testutil:
+          files: ["$all", "!$test", "!**/internal/testutil/**"]
+          deny:
+            - pkg: github.com/bshaw/ses-lmtp-bridge/internal/testutil
+              desc: test helpers stay out of production code (#23)
 
     exhaustive:
       default-signifies-exhaustive: false
