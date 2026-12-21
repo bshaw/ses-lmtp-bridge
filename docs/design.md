@@ -418,9 +418,11 @@ The ordering here is invariant 2 in AGENTS.md, and it lives only in `internal/br
    validation on every `GetObject` (`ChecksumMode: ENABLED`) instead of relying on the client's default, so the SDK
    checks the body whenever S3 returns a full-object checksum the SDK supports (CRC32, CRC32C, CRC64NVME, SHA-1,
    SHA-256 or SHA-512). S3 adds a full-object CRC64NVME to new objects uploaded without a checksum, so SES objects
-   are expected to carry one. A body without a checksum the SDK validates (none, a multipart object's composite
-   one, or MD5 or an XXHASH, which the SDK doesn't compute) isn't validated and is counted in a metric
-   (integration tests assert which kind SES writes).
+   are expected to carry one; in the first real deployment (#89) the metric below stayed at 0, so every fetched
+   body carried one, though the reporter's own request with the checksum mode enabled showed none (unexplained).
+   A body without a checksum the SDK validates (none, a multipart object's composite one, or MD5 or an
+   XXHASH, which the SDK doesn't compute) isn't validated and is counted in a metric (integration tests assert
+   which kind SES writes).
 2. After `.`, the replies are always read and the results recorded (tags, DLQ remainder) on a detached context
    bounded by `POST_DOT_TIMEOUT` (default 20 s), regardless of SIGTERM or a heartbeat failure. Only
    `DeleteMessage` may be skipped.
@@ -1037,7 +1039,8 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
 
 - Whether objects stored by SES always contain the `X-SES-*` and `Authentication-Results` headers, and whether
   SES delivers internationalised domains as U-labels or A-labels (and so whether `x/net/idna` is needed, and
-  whether non-ASCII local parts should be case-folded or normalised, §3.3). Both need a real SES send.
+  whether non-ASCII local parts should be case-folded or normalised, §3.3). Both need a real SES send. The first
+  real deployment's messages had the headers (#89); that shows they can be there, not that they always are.
 - How SES writes an empty envelope sender in `mail.source` (§2.2), including whether it ever leaves the field out.
   The test send must have an empty sender; an ordinary message doesn't answer it. The simplest repeatable way is to
   send straight to the SES inbound endpoint for the region with an empty `MAIL FROM` (for example
@@ -1094,7 +1097,9 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   whether SES adds a `/` after a prefix. AWS documents `objectKey` as equal to `mail.messageId`. Two undocumented
   shapes would send every notification to the DLQ (object kept): SES adding a `/` after a prefix that already ends
   in one (`mail//<id>` has an empty segment), and an `objectKeyPrefix` without its `/` next to an `objectKey` with
-  it (they disagree). A real send with a prefixed rule (one prefix ending in `/`, one without) settles all of these
+  it (they disagree). In the first real deployment a prefix ending in `/` gave `<prefix><id>` with a single `/`
+  (#89); the notification fields for an ordinary message and a prefix without `/` are still open. A real send with
+  a prefixed rule (one prefix ending in `/`, one without) settles all of these
   before go-live; until then both key forms are accepted and operators end the prefix with `/` (§2.2).
 - Which S3 Encryption Client format SES writes, and whether SES puts any `x-amz-*` user metadata on unencrypted
   objects (which the `x-amz-` rule in §2.2 would send to the DLQ). A real send with and without a KMS key answers
