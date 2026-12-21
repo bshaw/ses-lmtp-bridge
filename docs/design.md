@@ -101,6 +101,13 @@ through a limit of 1 MiB, the SQS maximum.
 - `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+` with
   a 128-character cap at parse time (SES IDs are about 40); anything else is `bad_notification`. The RFC 5322
   Message-ID (`mail.commonHeaders.messageId`) is never logged.
+- **SES's setup notification is deleted, not dead-lettered.** Creating a receipt rule with an S3 action and a topic
+  makes SES write a test object, `<prefix>AMAZON_SES_SETUP_NOTIFICATION`, and publish a `Received` notification for
+  it (seen in the first real deployment, #89). It carries no mail, so its SQS message is counted (outcome `setup`),
+  logged and deleted like an SNS confirmation; the object is left to the lifecycle rule. It's recognised only when
+  `mail.messageId` isn't a valid ID, the key is that exact name after an acceptable prefix, and the bucket, topic
+  and prefix pass the checks above and the allowlists below; anything else keeps its DLQ reason. A real message
+  can't match, because its key ends with its ID, which has no upper-case letters or underscores.
 - `receipt.spamVerdict` and `receipt.virusVerdict` feed the verdict policy (§3.8). Their `status` is `PASS`,
   `FAIL`, `GRAY` or `PROCESSING_FAILED`; a missing verdict or an undocumented status is accepted and counted as
   `missing` or `other`, and only `FAIL` triggers a policy.
@@ -170,7 +177,8 @@ through a limit of 1 MiB, the SQS maximum.
 
 ### 3.2 Per-message pipeline
 
-1. Parse the body (§2). Unparseable → DLQ `bad_notification`; wrong type or action → `unsupported_notification`;
+1. Parse the body (§2). An SNS confirmation or SES's setup notification is deleted and nothing else happens.
+   Unparseable → DLQ `bad_notification`; wrong type or action → `unsupported_notification`;
    empty `receipt.recipients` → `bad_notification`; more than 1,232 recipients → `too_many_recipients`; a
    forged-looking recipient → `bad_notification`. A recipient that only fails the recipient checks (§2.2) is marked
    `bad_recipient` and goes no further: it's never looked up, deduped or sent, and it's a `perm_failed` index in
@@ -907,8 +915,9 @@ case without one. Numbers are stable: new cases are appended.
 | 53 | Missing or unusable `ApproximateReceiveCount` | Temporary-failure backoff drawn from the whole range up to `BACKOFF_CAP` |
 | 54 | Every worker busy for longer than `LIVENESS_WINDOW` | Heartbeats keep `/healthz` passing; no receive until a worker is free |
 | 55 | Message held close to SQS's 12-hour visibility limit | Heartbeat stops before it; abort before `.`; released within the limit |
+| 56 | SES's notification for its `AMAZON_SES_SETUP_NOTIFICATION` object | Counted, SQS message deleted; no DLQ send, object left |
 
-Further cases, to be numbered from 56 as their tests land: verdict `drop` and `dlq`; `412`
+Further cases, to be numbered from 57 as their tests land: verdict `drop` and `dlq`; `412`
 on delete; the `retain` policy; `drop` for unknown recipients; dedupe off; the LRU-loss false alarm; CLI flags; the
 metrics contract; health semantics; a log-leak storm; `config_conflict` with and without the
 hold tag; a redrive within one process lifetime reaching the DLQ again; SIZE measurement after an under-declared
@@ -1096,13 +1105,10 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   in one (`mail//<id>` has an empty segment), and an `objectKeyPrefix` without its `/` next to an `objectKey` with
   it (they disagree). A real send with a prefixed rule (one prefix ending in `/`, one without) settles all of these
   before go-live; until then both key forms are accepted and operators end the prefix with `/` (§2.2).
-- Which S3 Encryption Client format SES writes, and whether SES puts any `x-amz-*` user metadata on unencrypted
-  objects (which the `x-amz-` rule in §2.2 would send to the DLQ). A real send with and without a KMS key answers
-  both; if SES ever used instruction files instead of metadata, detection would need another check. Also whether
-  SES stores a full-object checksum (§3.6 step 1), and how the
-  `AMAZON_SES_SETUP_NOTIFICATION` object should be documented for operators. If SES publishes a notification for
-  it, the parser sends it to the DLQ as `bad_notification` (its key isn't a valid message ID); the real send shows
-  whether it should be classified and deleted like an SNS confirmation instead.
+- Which S3 Encryption Client format SES writes. A real send with a KMS key answers it; if SES ever used instruction
+  files instead of metadata, detection would need another check. Unencrypted objects had no user metadata in the
+  first real deployment (#89), so the `x-amz-` rule in §2.2 doesn't catch them. Also whether
+  SES always stores a full-object checksum (§3.6 step 1).
 - S3's error shapes, which `objstore`'s unit tests take from AWS documentation or infer, and encode in a fake
   endpoint: a conditional delete of a missing key (`404 NoSuchKey`, inferred), of a changed one (`412`), and on a
   versioned bucket whose current version is a delete marker (`412` as documented, though a third party reports

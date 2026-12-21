@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -124,6 +125,14 @@ func sameNotification(a, b Notification) bool {
 			return false
 		}
 	}
+	return sameDigest(a, b)
+}
+
+// sameDigest allows for the zero Notification of the other kinds, on which Digest panics.
+func sameDigest(a, b Notification) bool {
+	if a.digest == nil || b.digest == nil {
+		return a.digest == nil && b.digest == nil
+	}
 	return a.Digest() == b.Digest()
 }
 
@@ -191,6 +200,96 @@ func TestParseSubscription(t *testing.T) {
 			t.Errorf("Parse = %v, %v", m.Kind, err)
 		}
 	}
+}
+
+// Edge case 56 (design §9): SES's notification for its setup object is recognised only when everything else about
+// it is as expected; any other message keeps its DLQ reason.
+func TestParseSetup(t *testing.T) {
+	t.Parallel()
+	const setup = "AMAZON_SES_SETUP_NOTIFICATION"
+	strict := Filter{Bucket: "example-inbound-mail", TopicARN: fixtureTopic, KeyPrefix: "mail/"}
+	tests := []struct {
+		name   string
+		edits  map[string]any
+		filter Filter
+		reason Reason // 0 means recognised
+	}{
+		{name: "prefixed key", edits: map[string]any{"receipt.action.objectKey": "mail/" + setup}, filter: strict},
+		{name: "no allowlists", edits: map[string]any{"receipt.action.objectKey": "mail/" + setup}},
+		{name: "bare key", filter: strict},
+		{name: "prefix field", edits: map[string]any{"receipt.action.objectKeyPrefix": "mail/"}, filter: strict},
+		{name: "no mail fields", edits: map[string]any{"mail": map[string]any{}, "receipt.recipients": del}, filter: strict},
+		{
+			name: "valid message ID", edits: map[string]any{"mail.messageId": fixtureID},
+			reason: ReasonBadNotification,
+		},
+		{
+			name: "real object key", edits: map[string]any{"receipt.action.objectKey": "mail/" + fixtureID},
+			reason: ReasonBadNotification,
+		},
+		{
+			name: "name with a suffix", edits: map[string]any{"receipt.action.objectKey": "mail/" + setup + "2"},
+			reason: ReasonBadNotification,
+		},
+		{
+			name: "lower case", edits: map[string]any{"receipt.action.objectKey": strings.ToLower(setup)},
+			reason: ReasonBadNotification,
+		},
+		{
+			name: "other prefix", edits: map[string]any{"receipt.action.objectKey": "other/" + setup},
+			filter: strict, reason: ReasonBadNotification,
+		},
+		{
+			name: "other bucket", edits: map[string]any{"receipt.action.bucketName": "example-other"},
+			filter: strict, reason: ReasonBadNotification,
+		},
+		{
+			name: "other topic", edits: map[string]any{"receipt.action.topicArn": fixtureTopic + "2"},
+			filter: strict, reason: ReasonBadNotification,
+		},
+		{
+			name: "other notification type", edits: map[string]any{"notificationType": "Bounce"},
+			reason: ReasonUnsupportedNotification,
+		},
+		{name: "no notification type", edits: map[string]any{"notificationType": del}, reason: ReasonBadNotification},
+		{
+			name: "other action", edits: map[string]any{"receipt.action.type": "Lambda"},
+			reason: ReasonUnsupportedNotification,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			raw := setupBody(t, tt.edits)
+			m, err := Parse(raw, tt.filter)
+			_, eerr := Parse(wrap(t, raw, fixtureTopic), tt.filter)
+			if reasonOf(err) != tt.reason || reasonOf(eerr) != tt.reason {
+				t.Fatalf("raw: %v; envelope: %v; want reason %v", err, eerr, tt.reason)
+			}
+			if tt.reason == 0 && (err != nil || m.Kind != KindSetup || m.Notification.digest != nil) {
+				t.Errorf("Parse = kind %v, %v", m.Kind, err)
+			}
+		})
+	}
+	// The envelope's own topic is checked too.
+	_, err := Parse(wrap(t, setupBody(t, nil), fixtureTopic+"2"), strict)
+	if reasonOf(err) != ReasonUnsupportedNotification {
+		t.Errorf("another envelope topic: %v", err)
+	}
+}
+
+// setupBody is a setup notification with a bare key, with edits applied.
+func setupBody(t *testing.T, edits map[string]any) string {
+	t.Helper()
+	all := map[string]any{
+		"mail.messageId":           "AMAZON_SES_SETUP_NOTIFICATION",
+		"receipt.action.objectKey": "AMAZON_SES_SETUP_NOTIFICATION",
+	}
+	if _, ok := edits["mail"]; ok {
+		delete(all, "mail.messageId")
+	}
+	maps.Copy(all, edits)
+	return mutate(t, all)
 }
 
 func TestParseSender(t *testing.T) {

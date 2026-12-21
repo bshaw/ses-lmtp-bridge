@@ -33,6 +33,9 @@ func FuzzParse(f *testing.F) {
 	f.Add(`{"notificationType":"Received","mail":{"source":"<>","messageId":"a"},"receipt":{"recipients":` +
 		`["a@example.com","b\ue000@example.com"],"action":{"type":"S3","topicArn":"t","bucketName":"abc",` +
 		`"objectKey":"a"}}}`)
+	f.Add(`{"notificationType":"Received","mail":{"messageId":"AMAZON_SES_SETUP_NOTIFICATION"},"receipt":{` +
+		`"action":{"type":"S3","topicArn":"` + fixtureTopic + `","bucketName":"example-inbound-mail",` +
+		`"objectKey":"mail/AMAZON_SES_SETUP_NOTIFICATION"}}}`)
 	prefix := "mail/"
 	strict := Filter{Bucket: "example-inbound-mail", TopicARN: fixtureTopic, KeyPrefix: prefix}
 	f.Fuzz(func(t *testing.T, body string) {
@@ -46,7 +49,7 @@ func FuzzParse(f *testing.F) {
 			accepted[i] = true
 			if m.Kind == KindNotification {
 				checkNotification(t, m.Notification, flt)
-			} else if m.Kind != KindSubscription || m.Notification.Recipients != nil {
+			} else if m.Kind != KindSubscription && m.Kind != KindSetup || m.Notification.Recipients != nil {
 				t.Fatalf("bad kind %d", m.Kind)
 			}
 		}

@@ -191,14 +191,16 @@ func (a *attempt) run(ctx context.Context) {
 		a.deadLetter(ctx, e)
 		return
 	}
-	if parsed.Kind == sesnotify.KindSubscription {
+	switch parsed.Kind {
+	case sesnotify.KindSubscription:
 		a.log.Info(ctx, "SNS subscription confirmation deleted, not followed")
-		ctx, cancel := a.settleCtx(ctx)
-		defer cancel()
-		if a.deleteMessage(ctx) {
-			a.b.cfg.Metrics.finished.Inc(outcomeConfirmation)
-		}
+		a.discard(ctx, outcomeConfirmation)
 		return
+	case sesnotify.KindSetup:
+		a.log.Info(ctx, "SES setup notification deleted, it carries no mail")
+		a.discard(ctx, outcomeSetup)
+		return
+	case sesnotify.KindNotification:
 	}
 	a.n = parsed.Notification
 	a.received = a.n.Received
@@ -216,6 +218,15 @@ func (a *attempt) run(ctx context.Context) {
 	unlock := a.b.locks.lock(a.ref)
 	defer unlock()
 	a.process(ctx, drop)
+}
+
+// discard deletes a message that carries no mail and counts it as outcome. It touches no object.
+func (a *attempt) discard(ctx context.Context, outcome string) {
+	ctx, cancel := a.settleCtx(ctx)
+	defer cancel()
+	if a.deleteMessage(ctx) {
+		a.b.cfg.Metrics.finished.Inc(outcome)
+	}
 }
 
 // settleCtx returns a context for recording and settling, detached from the handler's so that shutdown
