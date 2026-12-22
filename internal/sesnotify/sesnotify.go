@@ -34,6 +34,10 @@ const (
 	maxObjectKeyLen = 1024
 	// maxBucketLen allows legacy us-east-1 bucket names.
 	maxBucketLen = 255
+	// setupObject is the name of the object SES writes, after the rule's prefix, when a receipt rule with an S3
+	// action is created. No real mail has it: a message's object is named after its ID, which validMessageID
+	// limits to lower-case letters and digits.
+	setupObject = "AMAZON_SES_SETUP_NOTIFICATION"
 	// maxTopicARNLen is well above the 256-character topic name plus the ARN prefix.
 	maxTopicARNLen = 1024
 )
@@ -47,6 +51,9 @@ const (
 	// KindSubscription is an SNS SubscriptionConfirmation or UnsubscribeConfirmation: count it, delete it, and
 	// never follow its SubscribeURL (design §2.1).
 	KindSubscription
+	// KindSetup is the notification SES publishes for the test object it writes when a receipt rule is created:
+	// count it and delete it. It carries no mail (design §2.2).
+	KindSetup
 )
 
 // Message is a parsed SQS body. Notification is set only when Kind is KindNotification.
@@ -79,7 +86,7 @@ type Notification struct {
 }
 
 // Digest returns h8 over the raw recipient strings (design §3.4), for the progress tag only. Never log it.
-// It panics on a zero Notification, such as that of a KindSubscription Message: an empty h8 must never reach a tag.
+// It panics on a zero Notification, such as that of a Message of any other Kind: an empty h8 must never reach a tag.
 func (n Notification) Digest() string {
 	if n.digest == nil {
 		panic("sesnotify: Digest on a zero Notification")
@@ -290,6 +297,9 @@ func parseNotification(s string, f Filter) (Message, error) {
 	if json.Unmarshal([]byte(s), &n) != nil {
 		return Message{}, bad("notification doesn't match the SES schema")
 	}
+	if isSetup(n, f) {
+		return Message{Kind: KindSetup}, nil
+	}
 	out, e := validate(n, f)
 	if e != nil {
 		// Every error after decoding carries a valid message ID, for the DLQ attribute and logs (design §3.9).
@@ -300,6 +310,18 @@ func parseNotification(s string, f Filter) (Message, error) {
 		return Message{}, e
 	}
 	return Message{Kind: KindNotification, Notification: out}, nil
+}
+
+// isSetup reports whether n is SES's notification for its setup object, in the expected bucket, topic and prefix.
+// Anything less than an exact match, or a valid message ID, takes the normal path and so reaches the DLQ.
+func isSetup(n notification, f Filter) bool {
+	a := n.Receipt.Action
+	if n.NotificationType == nil || *n.NotificationType != "Received" || a.Type != "S3" ||
+		validMessageID(n.Mail.MessageID) || checkAction(a, f) != nil {
+		return false
+	}
+	_, e := objectKey(a, setupObject, f.KeyPrefix)
+	return e == nil
 }
 
 func validate(n notification, f Filter) (Notification, *Error) {

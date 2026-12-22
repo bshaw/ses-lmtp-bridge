@@ -17,6 +17,7 @@ const (
 	outcomeDeadLettered = "dead_lettered" // sent to the DLQ (whole or remainder); SQS message deleted
 	outcomeRetry        = "retry"         // released for a retry with backoff, or left to reappear
 	outcomeConfirmation = "confirmation"  // an SNS subscription confirmation, deleted unread
+	outcomeSetup        = "setup"         // SES's notification for its setup object, deleted
 )
 
 // Per-index results, the result label of seslmtp_recipients_total (design §7).
@@ -116,7 +117,7 @@ func NewMetrics(reg *obs.Registry) *Metrics {
 		finished: reg.Counter("seslmtp_messages_finished_total", "SQS messages the bridge finished with, by outcome.",
 			obs.Label{Name: "outcome", Values: []string{
 				outcomeCompleted, outcomeDeadLettered, outcomeRetry,
-				outcomeConfirmation,
+				outcomeConfirmation, outcomeSetup,
 			}}),
 		recipients: reg.Counter("seslmtp_recipients_total", "Recipient indices by result of an attempt.",
 			obs.Label{Name: "result", Values: []string{

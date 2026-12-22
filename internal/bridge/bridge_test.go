@@ -340,6 +340,26 @@ func TestCase21Subscription(t *testing.T) {
 	e2.wantMetric(`seslmtp_messages_finished_total{outcome="retry"}`, "1")
 }
 
+// TestCase56SetupNotification covers §9 case 56: only the SQS message is deleted, with no S3 call, LMTP
+// transaction or DLQ send.
+func TestCase56SetupNotification(t *testing.T) {
+	t.Parallel()
+	body := `{"notificationType":"Received","mail":{"messageId":"AMAZON_SES_SETUP_NOTIFICATION"},` +
+		`"receipt":{"action":{"type":"S3","topicArn":"arn:aws:sns:eu-west-1:111122223333:ses-inbound",` +
+		`"bucketName":"example-inbound-mail","objectKey":"AMAZON_SES_SETUP_NOTIFICATION"}}}`
+	e := newEnv(t)
+	e.handle(body)
+	e.wantOps("delete_message")
+	e.wantMetric(`seslmtp_messages_finished_total{outcome="setup"}`, "1")
+
+	e2 := newEnv(t)
+	s := &fakeSettler{rec: e2.rec}
+	s.fail("delete_message", errAWS)
+	e2.b.Handle(t.Context(), Message{ID: testSQSID, Body: body, Settle: s})
+	e2.wantMetric(`seslmtp_messages_finished_total{outcome="setup"}`, "0")
+	e2.wantMetric(`seslmtp_messages_finished_total{outcome="retry"}`, "1")
+}
+
 func TestObjectProblems(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

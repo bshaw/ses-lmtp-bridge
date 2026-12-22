@@ -368,9 +368,10 @@ aws ses create-receipt-rule --rule-set-name default --rule file://rule.json
 aws ses set-active-receipt-rule-set --rule-set-name default
 ```
 
-When the rule is created, SES writes a test object named `AMAZON_SES_SETUP_NOTIFICATION` to the bucket. If it
-also publishes a notification for it, the bridge sends that to the DLQ as `bad_notification` (whether it does is
-one of the [go-live](#go-live-checklist) questions). Such a DLQ message is harmless: delete it, and the object.
+When the rule is created, SES writes a test object named `AMAZON_SES_SETUP_NOTIFICATION` under the prefix and
+publishes a notification for it. The bridge logs `SES setup notification deleted, it carries no mail` and deletes
+the notification. It leaves the object: delete it by hand, or let the lifecycle rule expire it. Versions up to
+0.1.2 send the notification to the DLQ as `bad_notification` instead, which is harmless: delete it there.
 
 Rules that matter:
 
@@ -521,7 +522,7 @@ most:
 | Metric | Labels | Use |
 |---|---|---|
 | `seslmtp_messages_received_total` | | Messages received. |
-| `seslmtp_messages_finished_total` | `outcome`: `completed`, `dead_lettered`, `retry`, `confirmation` | What happened to each. |
+| `seslmtp_messages_finished_total` | `outcome`: `completed`, `dead_lettered`, `retry`, `confirmation`, `setup` | What happened to each. The last two carry no mail: an SNS subscription confirmation and SES's [setup notification](#ses-receipt-rule). |
 | `seslmtp_recipients_total` | `result`: `delivered`, `deduped`, `temp_failed`, `perm_failed`, `dropped_by_policy` | Per-recipient results. |
 | `seslmtp_dlq_sends_total` | `reason` | Messages the bridge sent to the DLQ. |
 | `seslmtp_lmtp_failures_total` | `stage`, `reason` | LMTP transactions that failed for every remaining recipient. |
@@ -645,8 +646,9 @@ Before relying on the bridge for real mail:
 
 - [ ] `--check-config` passes, and `queue retention checked` shows the expected `horizon` and
       `minimum_lifecycle`.
-- [ ] **The setup notification**: after creating the receipt rule, report whether a `bad_notification` reached the
-      DLQ for `AMAZON_SES_SETUP_NOTIFICATION` ([SES receipt rule](#ses-receipt-rule)).
+- [ ] **The setup notification**: after creating the receipt rule, `seslmtp_messages_finished_total` with
+      `outcome="setup"` rises by one and the DLQ stays empty ([SES receipt rule](#ses-receipt-rule)). Report it if
+      a `bad_notification` reached the DLQ instead.
 - [ ] **An ordinary message** from an outside sender to a mapped address arrives in the mailbox, and the object is
       deleted (or tagged, under `retain`). Report the outcome, and whether `seslmtp_unvalidated_bodies_total` rose
       (whether SES objects carry a checksum). If it went to the DLQ as `encrypted_object_unsupported`, SES put
