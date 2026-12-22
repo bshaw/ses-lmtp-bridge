@@ -64,21 +64,21 @@ through a limit of 1 MiB, the SQS maximum.
   255 characters, which allows legacy names) or a topic ARN that isn't visible ASCII (0x21 to 0x7E) or is over
   1,024 characters is `bad_notification`.
 - **The object key** is `<prefix><mail.messageId>`. AWS documents `objectKey` as equal to `mail.messageId`, without
-  the rule's prefix, but whether it ever includes the prefix is open (§14), so both forms are accepted: `objectKey`
-  must end with `mail.messageId` (otherwise `bad_notification`), and what comes before it is the prefix. A prefix
-  the notification states, in `objectKey` or in `objectKeyPrefix` (even empty; AWS doesn't document that field in
-  notifications, and it's tolerated in case it appears), must equal `S3_KEY_PREFIX` when that is set (otherwise
-  `unsupported_notification`), and a prefix in both must agree (otherwise `bad_notification`). **When the
-  notification states no prefix, `S3_KEY_PREFIX` is an assumption, not a check:** the key becomes `S3_KEY_PREFIX`
-  followed by the message ID, so a notification from a rule with another prefix resolves to this prefix's object.
-  Every S3 action that publishes to the bridge's topic must therefore store under exactly `S3_KEY_PREFIX` (§3.4).
-  Set `S3_KEY_PREFIX` whenever the rule has a prefix, and end the rule's prefix with `/`: AWS describes a prefix
-  such as `Email` as a folder, and whether SES then adds the `/` itself is open (§14). With a wrong or missing
-  `S3_KEY_PREFIX`, a bare `objectKey` names the wrong object; usually that object doesn't exist and the message
-  goes to the DLQ as `object_missing` with its object kept. A key over 1,024 bytes, with invalid UTF-8, a control,
-  format (bidi, zero-width) or line or paragraph separator character or a backslash, or with an empty, `.` or `..`
-  path segment is `bad_notification`. `internal/config` checks `S3_KEY_PREFIX` against the same rules at start-up,
-  so a bad prefix exits non-zero instead of failing every message.
+  the rule's prefix, but the first real deployment got `<prefix><id>` with a matching `objectKeyPrefix` (#89), so both
+  forms are accepted: `objectKey` must end with `mail.messageId` (otherwise `bad_notification`), and what comes before
+  it is the prefix. A prefix the notification states, in `objectKey` or in `objectKeyPrefix` (even empty; SES sends
+  that field, though AWS doesn't document it), must equal `S3_KEY_PREFIX` when that is set (otherwise
+  `unsupported_notification`), and a prefix in both must agree (otherwise `bad_notification`). **When the notification
+  states no prefix, `S3_KEY_PREFIX` is an assumption, not a check:** the key becomes `S3_KEY_PREFIX` followed by the
+  message ID, so a notification from a rule with another prefix resolves to this prefix's object. Every S3 action that
+  publishes to the bridge's topic must therefore store under exactly `S3_KEY_PREFIX` (§3.4). Set `S3_KEY_PREFIX`
+  whenever the rule has a prefix, and end the rule's prefix with `/`: AWS describes a prefix such as `Email` as a
+  folder, and whether SES then adds the `/` itself is open (§14). With a wrong or missing `S3_KEY_PREFIX`, a bare
+  `objectKey` names the wrong object; usually that object doesn't exist and the message goes to the DLQ as
+  `object_missing` with its object kept. A key over 1,024 bytes, with invalid UTF-8, a control, format (bidi,
+  zero-width) or line or paragraph separator character or a backslash, or with an empty, `.` or `..` path segment is
+  `bad_notification`. `internal/config` checks `S3_KEY_PREFIX` against the same rules at start-up, so a bad prefix
+  exits non-zero instead of failing every message.
 - **`receipt.recipients` is the only recipient list.** It holds the envelope recipients the receipt rule matched,
   including Bcc, and excludes other domains. Recipients are never taken from `To:`, `Cc:` or `mail.destination`.
 - **A bad recipient fails alone unless it looks forged.** A recipient that is empty, isn't valid UTF-8, or contains
@@ -101,13 +101,13 @@ through a limit of 1 MiB, the SQS maximum.
 - `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+` with
   a 128-character cap at parse time (SES IDs are about 40); anything else is `bad_notification`. The RFC 5322
   Message-ID (`mail.commonHeaders.messageId`) is never logged.
-- **SES's setup notification is deleted, not dead-lettered.** Creating a receipt rule with an S3 action and a topic
-  makes SES write a test object, `<prefix>AMAZON_SES_SETUP_NOTIFICATION`, and publish a `Received` notification for
-  it (seen in the first real deployment, #89). It carries no mail, so its SQS message is counted (outcome `setup`),
-  logged and deleted like an SNS confirmation; the object is left to the lifecycle rule. It's recognised only when
-  `mail.messageId` isn't a valid ID, the key is that exact name after an acceptable prefix, and the bucket, topic
-  and prefix pass the checks above and the allowlists below; anything else keeps its DLQ reason. A real message
-  can't match, because its key ends with its ID, which has no upper-case letters or underscores.
+- **SES's setup notification is deleted, not dead-lettered.** Creating a receipt rule with an S3 action and a topic,
+  or changing its recipients, makes SES write a test object, `<prefix>AMAZON_SES_SETUP_NOTIFICATION`, and publish a
+  `Received` notification for it (seen in the first real deployment, #89). It carries no mail, so its SQS message is
+  counted (outcome `setup`), logged and deleted like an SNS confirmation; the object is left to the lifecycle rule.
+  It's recognised only when `mail.messageId` isn't a valid ID, the key is that exact name after an acceptable prefix,
+  and the bucket, topic and prefix pass the checks above and the allowlists below; anything else keeps its DLQ reason.
+  A real message can't match, because its key ends with its ID, which has no upper-case letters or underscores.
 - `receipt.spamVerdict` and `receipt.virusVerdict` feed the verdict policy (§3.8). Their `status` is `PASS`,
   `FAIL`, `GRAY` or `PROCESSING_FAILED`; a missing verdict or an undocumented status is accepted and counted as
   `missing` or `other`, and only `FAIL` triggers a policy.
@@ -425,11 +425,10 @@ The ordering here is invariant 2 in AGENTS.md, and it lives only in `internal/br
    checksum validation the SDK performs, and only if the shutdown deadline hasn't passed. `objstore` requests
    validation on every `GetObject` (`ChecksumMode: ENABLED`) instead of relying on the client's default, so the SDK
    checks the body whenever S3 returns a full-object checksum the SDK supports (CRC32, CRC32C, CRC64NVME, SHA-1,
-   SHA-256 or SHA-512). S3 adds a full-object CRC64NVME to new objects uploaded without a checksum, so SES objects
-   are expected to carry one; in the first real deployment (#89) the metric below stayed at 0, so every fetched
-   body carried one, though the reporter's own request with the checksum mode enabled showed none (unexplained).
-   A body without a checksum the SDK validates (none, a multipart object's composite one, or MD5 or an
-   XXHASH, which the SDK doesn't compute) isn't validated and is counted in a metric (integration tests assert
+   SHA-256 or SHA-512). S3 adds a full-object CRC64NVME to new objects uploaded without a checksum, so SES objects are
+   expected to carry one; in the first real deployment (#89) they did (`CRC64NVME`, `FULL_OBJECT`), and the metric
+   below stayed at 0. A body without a checksum the SDK validates (none, a multipart object's composite one, or MD5 or
+   an XXHASH, which the SDK doesn't compute) isn't validated and is counted in a metric (integration tests assert
    which kind SES writes).
 2. After `.`, the replies are always read and the results recorded (tags, DLQ remainder) on a detached context
    bounded by `POST_DOT_TIMEOUT` (default 20 s), regardless of SIGTERM or a heartbeat failure. Only
@@ -490,7 +489,9 @@ the verdict's, and under `drop` they're dropped too. The virus verdict is applie
 - **Recovery:** fix the cause, then redrive with `StartMessageMoveTask` before `bridge_redrive_by`, always with
   `DestinationArn` set to the source queue's ARN. A redrive to the original source fails with
   `CouldNotDetermineMessageSource` for messages sent to the DLQ with `SendMessage`, which is how the bridge sends
-  them. The tags make a redrive safe: nobody is delivered twice.
+  them. The tags make a redrive safe: nobody is delivered twice. A redrive resets `ApproximateReceiveCount` on real
+  SQS (checked in #89), so a redriven message gets all its attempts again and its backoff starts over. The AWS
+  Emulator carries the count over instead (`TestIntegrationRedrive` pins this).
 
 **Reason codes:** `bad_notification`, `unsupported_notification`, `bad_object`, `object_missing`,
 `encrypted_object_unsupported`, `too_large`, `too_many_recipients`, `tag_capacity`, `config_conflict`,
@@ -1050,27 +1051,21 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   SES delivers internationalised domains as U-labels or A-labels (and so whether `x/net/idna` is needed, and
   whether non-ASCII local parts should be case-folded or normalised, §3.3). Both need a real SES send. The first
   real deployment's messages had the headers (#89); that shows they can be there, not that they always are.
-- How SES writes an empty envelope sender in `mail.source` (§2.2), including whether it ever leaves the field out.
-  The test send must have an empty sender; an ordinary message doesn't answer it. The simplest repeatable way is to
-  send straight to the SES inbound endpoint for the region with an empty `MAIL FROM` (for example
-  `swaks --from '<>'`; check that the session transcript shows `MAIL FROM:<>`). Do it before go-live rather than
-  waiting for a real bounce: the null sender is used by bounces, DSNs and most auto-replies, and if SES leaves the
-  field out, sends `null`, or uses any other form containing `<` or `>`, every such message goes to the DLQ as
-  `bad_notification`. Its object is kept, so nothing is lost as long as the parser is fixed and the messages are
-  redriven before the DLQ message expires (DLQ retention after the send, at most 14 days) or `bridge_redrive_by`
-  passes, whichever is first (§3.10). After that the notification is gone and the object stays unreferenced until the
-  lifecycle rule deletes it. A non-empty form without brackets or an `@` (such as `MAILER-DAEMON`) is
-  `bad_notification` too, with the same recovery. One with an `@` but no brackets would be sent as the envelope
-  sender, so the message would be delivered with the wrong sender.
+- How SES writes an empty envelope sender in `mail.source` (§2.2), including whether it ever leaves the field out. The
+  test send must have an empty sender; an ordinary message doesn't answer it. The simplest repeatable way is to send
+  straight to the SES inbound endpoint for the region with an empty `MAIL FROM` (for example `swaks --from '<>'`;
+  check that the session transcript shows `MAIL FROM:<>`). SES's own bounce, from its mailbox simulator, was delivered
+  with `Return-Path: <>` (#89), so SES wrote that one in a form the bridge accepts; a message sent directly by an
+  outside server is still untested. It matters because the null sender is used by bounces, DSNs and most auto-replies,
+  and if SES leaves the field out, sends `null`, or uses any other form containing `<` or `>`, every such message goes
+  to the DLQ as `bad_notification`. Its object is kept, so nothing is lost as long as the parser is fixed and the
+  messages are redriven before the DLQ message expires (DLQ retention after the send, at most 14 days) or
+  `bridge_redrive_by` passes, whichever is first (§3.10). After that the notification is gone and the object stays
+  unreferenced until the lifecycle rule deletes it. A non-empty form without brackets or an `@` (such as
+  `MAILER-DAEMON`) is `bad_notification` too, with the same recovery. One with an `@` but no brackets would be sent as
+  the envelope sender, so the message would be delivered with the wrong sender.
 - Whether to refuse `http://` proxies (§5.1). The CONNECT line and proxy credentials cross the network in clear,
   though AWS traffic stays inside TLS. Refusing them is stricter but breaks the common egress-proxy setup.
-- Whether a `StartMessageMoveTask` redrive resets `ApproximateReceiveCount`. AWS says redriven messages "are
-  considered new messages", with a new message ID and enqueue time and a reset retention period, so a reset is
-  likely, but no AWS page says so for the count. The AWS Emulator **carries it over**: a message received twice in
-  the DLQ comes back with a count of 3 (`TestIntegrationRedrive` pins this), so the emulator probably differs from
-  AWS here. If real AWS carried it over too, a redriven message would start at a high count, so its backoff would
-  start near `BACKOFF_CAP` and it would reach `maxReceiveCount` sooner, possibly going straight back to the DLQ.
-  A check on real AWS settles it.
 - Whether release-please's commits are verified as the agent App.
 - Whether h8 should be longer than 32 bits. It detects a broken one-action-per-prefix requirement (§3.4), but a
   sender who can choose `RCPT TO` variants, and knows two rules overlap on one prefix, picks both recipient lists
@@ -1102,18 +1097,14 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   most likely in `mail.headers`, which echo header values. The parser rejects the whole body (§2.2): the message
   goes to the DLQ with its object kept. Accepting it instead would let a mangled recipient through, because the
   decoder replaces invalid bytes with U+FFFD. A test send with raw 8-bit header bytes answers it.
-- Whether `objectKey` ever includes the rule's prefix, whether notifications ever carry `objectKeyPrefix`, and
-  whether SES adds a `/` after a prefix. AWS documents `objectKey` as equal to `mail.messageId`. Two undocumented
-  shapes would send every notification to the DLQ (object kept): SES adding a `/` after a prefix that already ends
-  in one (`mail//<id>` has an empty segment), and an `objectKeyPrefix` without its `/` next to an `objectKey` with
-  it (they disagree). In the first real deployment a prefix ending in `/` gave `<prefix><id>` with a single `/`
-  (#89); the notification fields for an ordinary message and a prefix without `/` are still open. A real send with
-  a prefixed rule (one prefix ending in `/`, one without) settles all of these
-  before go-live; until then both key forms are accepted and operators end the prefix with `/` (§2.2).
+- Whether SES adds a `/` after a prefix that doesn't end in one, and what `objectKeyPrefix` then holds. If it left
+  the `/` out of `objectKeyPrefix` but not of `objectKey`, they would disagree and every notification would go to the
+  DLQ (object kept). A prefix ending in `/` is settled: the key is `<prefix><id>`, with both fields agreeing (#89).
+  Until a real send with a prefix such as `test` settles the rest, operators end the prefix with `/` (§2.2).
 - Which S3 Encryption Client format SES writes. A real send with a KMS key answers it; if SES ever used instruction
-  files instead of metadata, detection would need another check. Unencrypted objects had no user metadata in the
-  first real deployment (#89), so the `x-amz-` rule in §2.2 doesn't catch them. Also whether
-  SES always stores a full-object checksum (§3.6 step 1).
+  files instead of metadata, detection would need another check. Unencrypted objects had no user metadata in the first
+  real deployment (#89), so the `x-amz-` rule in §2.2 doesn't catch them. Also whether SES always stores a full-object
+  checksum: that deployment's objects had one (§3.6 step 1).
 - S3's error shapes, which `objstore`'s unit tests take from AWS documentation or infer, and encode in a fake
   endpoint: a conditional delete of a missing key (`404 NoSuchKey`, inferred), of a changed one (`412`), and on a
   versioned bucket whose current version is a delete marker (`412` as documented, though a third party reports
