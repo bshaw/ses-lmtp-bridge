@@ -338,7 +338,7 @@ func TestIntegrationRedrive(t *testing.T) {
 		t.Errorf("redriven message: %d receives, body %q, RedriveBy %v; want 2, %q, %v",
 			len(got), r.Body, r.RedriveBy, "redrive", redriveBy)
 	}
-	// This pins the emulator's behaviour, not AWS's. If it changes, update design §14 (V16).
+	// This pins the emulator's behaviour, not AWS's, which resets the count. If it changes, update design §3.9.
 	if r.ReceiveCount != 3 {
 		t.Errorf("receive count after two DLQ receives and a redrive = %d, want 3 (carried over; 1 = reset)", r.ReceiveCount)
 	}

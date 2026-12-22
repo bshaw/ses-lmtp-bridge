@@ -214,6 +214,10 @@ func TestParseSetup(t *testing.T) {
 		filter Filter
 		reason Reason // 0 means recognised
 	}{
+		{
+			name: "as SES sends it", filter: strict, // seen on a real deployment
+			edits: map[string]any{"receipt.action.objectKey": "mail/" + setup, "receipt.action.objectKeyPrefix": "mail/"},
+		},
 		{name: "prefixed key", edits: map[string]any{"receipt.action.objectKey": "mail/" + setup}, filter: strict},
 		{name: "no allowlists", edits: map[string]any{"receipt.action.objectKey": "mail/" + setup}},
 		{name: "bare key", filter: strict},
@@ -421,6 +425,10 @@ func TestParseObjectKey(t *testing.T) {
 		{name: "prefixed", key: "mail/" + fixtureID, prefix: del, out: "mail/" + fixtureID},
 		{name: "bare with prefix field", key: fixtureID, prefix: "mail/", out: "mail/" + fixtureID},
 		{name: "prefixed with prefix field", key: "mail/" + fixtureID, prefix: "mail/", out: "mail/" + fixtureID},
+		{ // Seen on a real deployment.
+			name: "as SES sends it", key: "mail/" + fixtureID, prefix: "mail/", want: "mail/",
+			out: "mail/" + fixtureID,
+		},
 		{name: "null prefix field", key: fixtureID, prefix: nil, out: fixtureID},
 		{name: "bare takes configured prefix", key: fixtureID, prefix: del, want: "mail/", out: "mail/" + fixtureID},
 		{name: "prefixed matches configured", key: "mail/" + fixtureID, prefix: del, want: "mail/", out: "mail/" + fixtureID},

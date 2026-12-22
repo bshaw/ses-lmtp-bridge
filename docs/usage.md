@@ -368,10 +368,11 @@ aws ses create-receipt-rule --rule-set-name default --rule file://rule.json
 aws ses set-active-receipt-rule-set --rule-set-name default
 ```
 
-When the rule is created, SES writes a test object named `AMAZON_SES_SETUP_NOTIFICATION` under the prefix and
-publishes a notification for it. The bridge logs `SES setup notification deleted, it carries no mail` and deletes
-the notification. It leaves the object: delete it by hand, or let the lifecycle rule expire it. Versions up to
-0.1.2 send the notification to the DLQ as `bad_notification` instead, which is harmless: delete it there.
+When the rule is created, and again when it's changed (seen when adding or removing a recipient), SES writes a test
+object named `AMAZON_SES_SETUP_NOTIFICATION` under the prefix and publishes a notification for it. The bridge logs
+`SES setup notification deleted, it carries no mail` and deletes the notification. It leaves the object: delete it by
+hand, or let the lifecycle rule expire it. Versions up to 0.1.2 send the notification to the DLQ as `bad_notification`
+instead, which is harmless: delete it there.
 
 Rules that matter:
 
@@ -615,7 +616,8 @@ aws sqs start-message-move-task \
 ```
 
 Without `--destination-arn`, the move fails with `CouldNotDetermineMessageSource` for messages the bridge sent,
-because it sends them with `SendMessage`. A redrive is safe: the tags make sure nobody is delivered twice.
+because it sends them with `SendMessage`. A redrive is safe: the tags make sure nobody is delivered twice. It also
+resets the receive count, so the message gets all `maxReceiveCount` attempts again.
 
 ### config_conflict
 
@@ -650,29 +652,25 @@ Before relying on the bridge for real mail:
 
 - [ ] `--check-config` passes, and `queue retention checked` shows the expected `horizon` and
       `minimum_lifecycle`.
-- [ ] **The setup notification**: after creating the receipt rule, `seslmtp_messages_finished_total` with
-      `outcome="setup"` rises by one and the DLQ stays empty ([SES receipt rule](#ses-receipt-rule)). Report it if
-      a `bad_notification` reached the DLQ instead.
+- [ ] **The setup notification**: after creating or changing the receipt rule, `seslmtp_messages_finished_total` with
+      `outcome="setup"` rises by one and the DLQ stays empty ([SES receipt rule](#ses-receipt-rule)). Report it if a
+      `bad_notification` reached the DLQ instead.
 - [ ] **An ordinary message** from an outside sender to a mapped address arrives in the mailbox, and the object is
-      deleted (or tagged, under `retain`). `seslmtp_unvalidated_bodies_total` should stay 0 (SES
-      objects are expected to carry a checksum the bridge checks); report it if it rises. If the message went to the
-      DLQ as `encrypted_object_unsupported`, SES put `x-amz-*` metadata on an unencrypted object: report that
-      urgently, it affects every message.
+      deleted (or tagged, under `retain`). `seslmtp_unvalidated_bodies_total` should stay 0 (SES objects carry a
+      checksum the bridge checks); report it if it rises. If the message went to the DLQ as
+      `encrypted_object_unsupported`, SES put `x-amz-*` metadata on an unencrypted object: report that urgently, it
+      affects every message.
 - [ ] **The object key**: report the stored key's shape (`inbound/<id>`, with no doubled `/`).
 - [ ] **Headers**: report whether the stored message has SES's `X-SES-*` and `Authentication-Results` headers.
 - [ ] **A message with an empty envelope sender** (`MAIL FROM:<>`), sent straight to
       `inbound-smtp.<region>.amazonaws.com`, for example with `swaks --from '<>'`. Check that the swaks transcript
       shows `MAIL FROM:<>`. Bounces and auto-replies use the null sender, and how SES writes it is undocumented:
-      report whether it was delivered or went to the DLQ as `bad_notification`.
+      report whether it was delivered or went to the DLQ as `bad_notification`. SES refuses blocklisted IP
+      addresses, often including home connections, with a `550` at `RCPT TO`; send from another host then. A
+      bounce from SES's own mailbox simulator is known to work, but doesn't settle this.
 - [ ] **A message with several recipients**, one of them listed in the receipt rule but not in the map: the known
       ones arrive, the unknown one goes to the DLQ as `unknown_recipient`. Add it to the map, restart, redrive, and
       check that only the new recipient receives a copy.
-- [ ] **A redrive's receive count.** Use a message the bridge itself sent to the DLQ (it has a `bridge_reason`
-      attribute), ideally the only one there, such as the `unknown_recipient` above. With the bridge stopped,
-      receive it twice from the DLQ (`aws sqs receive-message --queue-url <DLQ URL> --wait-time-seconds 20
-      --visibility-timeout 0 --attribute-names ApproximateReceiveCount --message-attribute-names All`, run twice;
-      check it's the same message), redrive it to the source queue, receive it once from there the same way, then
-      start the bridge. Report the count: 1 means a redrive resets it, 3 means it carries over.
 - [ ] Alerts are in place for DLQ depth and the metrics under [Metrics](#metrics).
 
 If you can, also settle these (each is a design question; none blocks going live):

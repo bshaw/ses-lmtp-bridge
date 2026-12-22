@@ -35,7 +35,7 @@ const (
 	// maxBucketLen allows legacy us-east-1 bucket names.
 	maxBucketLen = 255
 	// setupObject is the name of the object SES writes, after the rule's prefix, when a receipt rule with an S3
-	// action is created. No real mail has it: a message's object is named after its ID, which validMessageID
+	// action is created or changed. No real mail has it: a message's object is named after its ID, which validMessageID
 	// limits to lower-case letters and digits.
 	setupObject = "AMAZON_SES_SETUP_NOTIFICATION"
 	// maxTopicARNLen is well above the 256-character topic name plus the ARN prefix.
@@ -51,8 +51,8 @@ const (
 	// KindSubscription is an SNS SubscriptionConfirmation or UnsubscribeConfirmation: count it, delete it, and
 	// never follow its SubscribeURL (design §2.1).
 	KindSubscription
-	// KindSetup is the notification SES publishes for the test object it writes when a receipt rule is created:
-	// count it and delete it. It carries no mail (design §2.2).
+	// KindSetup is the notification SES publishes for the test object it writes when a receipt rule is created
+	// or changed: count it and delete it. It carries no mail (design §2.2).
 	KindSetup
 )
 
@@ -395,7 +395,7 @@ func checkAction(a action, f Filter) *Error {
 }
 
 // objectKey returns the S3 key. SES documents objectKey as equal to mail.messageId, without the rule's prefix,
-// but whether it ever includes the prefix is open (design §14), so both forms are accepted: the key must be a
+// but really sends it with the prefix (design §2.2), so both forms are accepted: the key must be a
 // prefix followed by the message ID. A bare key gets the prefix from objectKeyPrefix, else from S3_KEY_PREFIX.
 // For a bare key S3_KEY_PREFIX is an assumption, not a check: every action on the topic must use it.
 func objectKey(a action, id, want string) (string, *Error) {
