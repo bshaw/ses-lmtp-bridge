@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/bshaw/ses-lmtp-bridge/compare/v0.1.2...v0.2.0) (2026-12-22)
+
+
+### Features
+
+* drop the ses setup notification ([#90](https://github.com/bshaw/ses-lmtp-bridge/issues/90)) ([8557600](https://github.com/bshaw/ses-lmtp-bridge/commit/8557600b440df3ec226af1eddc66619e41a8fc44))
+
 ## [0.1.2](https://github.com/bshaw/ses-lmtp-bridge/compare/v0.1.1...v0.1.2) (2026-12-20)
 
 
