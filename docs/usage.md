@@ -656,8 +656,7 @@ Before relying on the bridge for real mail:
       `outcome="setup"` rises by one and the DLQ stays empty ([SES receipt rule](#ses-receipt-rule)). Report it if a
       `bad_notification` reached the DLQ instead.
 - [ ] **An ordinary message** from an outside sender to a mapped address arrives in the mailbox, and the object is
-      deleted (or tagged, under `retain`). `seslmtp_unvalidated_bodies_total` should stay 0 (SES objects carry a
-      checksum the bridge checks); report it if it rises. If the message went to the DLQ as
+      deleted (or tagged, under `retain`). `seslmtp_unvalidated_bodies_total` should stay 0 (SES objects are expected to carry a checksum the bridge checks); report it if it rises. If the message went to the DLQ as
       `encrypted_object_unsupported`, SES put `x-amz-*` metadata on an unencrypted object: report that urgently, it
       affects every message.
 - [ ] **The object key**: report the stored key's shape (`inbound/<id>`, with no doubled `/`).
