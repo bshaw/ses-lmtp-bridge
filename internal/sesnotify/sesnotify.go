@@ -35,8 +35,8 @@ const (
 	// maxBucketLen allows legacy us-east-1 bucket names.
 	maxBucketLen = 255
 	// setupObject is the name of the object SES writes, after the rule's prefix, when a receipt rule with an S3
-	// action is created or changed. No real mail has it: a message's object is named after its ID, which validMessageID
-	// limits to lower-case letters and digits.
+	// action is created or its recipients change. No real mail has it: a message's object is named after its ID,
+	// which validMessageID limits to lower-case letters and digits.
 	setupObject = "AMAZON_SES_SETUP_NOTIFICATION"
 	// maxTopicARNLen is well above the 256-character topic name plus the ARN prefix.
 	maxTopicARNLen = 1024
@@ -52,7 +52,7 @@ const (
 	// never follow its SubscribeURL (design §2.1).
 	KindSubscription
 	// KindSetup is the notification SES publishes for the test object it writes when a receipt rule is created
-	// or changed: count it and delete it. It carries no mail (design §2.2).
+	// or its recipients change: count it and delete it. It carries no mail (design §2.2).
 	KindSetup
 )
 

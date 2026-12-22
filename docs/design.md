@@ -101,13 +101,13 @@ through a limit of 1 MiB, the SQS maximum.
 - `mail.messageId` is the SES message ID, used as the correlation ID in logs. It's checked against `[a-z0-9]+` with
   a 128-character cap at parse time (SES IDs are about 40); anything else is `bad_notification`. The RFC 5322
   Message-ID (`mail.commonHeaders.messageId`) is never logged.
-- **SES's setup notification is deleted, not dead-lettered.** Creating or changing a receipt rule with an S3 action
-  and a topic makes SES write a test object, `<prefix>AMAZON_SES_SETUP_NOTIFICATION`, and publish a `Received`
-  notification for it (seen in the first real deployment, #89). It carries no mail, so its SQS message is counted
-  (outcome `setup`), logged and deleted like an SNS confirmation; the object is left to the lifecycle rule. It's
-  recognised only when `mail.messageId` isn't a valid ID, the key is that exact name after an acceptable prefix, and
-  the bucket, topic and prefix pass the checks above and the allowlists below; anything else keeps its DLQ reason. A
-  real message can't match, because its key ends with its ID, which has no upper-case letters or underscores.
+- **SES's setup notification is deleted, not dead-lettered.** Creating a receipt rule with an S3 action and a topic,
+  or changing its recipients, makes SES write a test object, `<prefix>AMAZON_SES_SETUP_NOTIFICATION`, and publish a
+  `Received` notification for it (seen in the first real deployment, #89). It carries no mail, so its SQS message is
+  counted (outcome `setup`), logged and deleted like an SNS confirmation; the object is left to the lifecycle rule.
+  It's recognised only when `mail.messageId` isn't a valid ID, the key is that exact name after an acceptable prefix,
+  and the bucket, topic and prefix pass the checks above and the allowlists below; anything else keeps its DLQ reason.
+  A real message can't match, because its key ends with its ID, which has no upper-case letters or underscores.
 - `receipt.spamVerdict` and `receipt.virusVerdict` feed the verdict policy (§3.8). Their `status` is `PASS`,
   `FAIL`, `GRAY` or `PROCESSING_FAILED`; a missing verdict or an undocumented status is accepted and counted as
   `missing` or `other`, and only `FAIL` triggers a policy.
@@ -1102,8 +1102,9 @@ typos, editorconfig-checker and SPDX headers. `make lint test integration e2e` w
   DLQ (object kept). A prefix ending in `/` is settled: the key is `<prefix><id>`, with both fields agreeing (#89).
   Until a real send with a prefix such as `test` settles the rest, operators end the prefix with `/` (§2.2).
 - Which S3 Encryption Client format SES writes. A real send with a KMS key answers it; if SES ever used instruction
-  files instead of metadata, detection would need another check. Unencrypted objects had no user metadata in the
-  first real deployment (#89), so the `x-amz-` rule in §2.2 doesn't catch them. Also whether SES always stores a full-object checksum: that deployment's objects had one (§3.6 step 1).
+  files instead of metadata, detection would need another check. Unencrypted objects had no user metadata in the first
+  real deployment (#89), so the `x-amz-` rule in §2.2 doesn't catch them. Also whether SES always stores a full-object
+  checksum: that deployment's objects had one (§3.6 step 1).
 - S3's error shapes, which `objstore`'s unit tests take from AWS documentation or infer, and encode in a fake
   endpoint: a conditional delete of a missing key (`404 NoSuchKey`, inferred), of a changed one (`412`), and on a
   versioned bucket whose current version is a delete marker (`412` as documented, though a third party reports
