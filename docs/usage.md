@@ -554,7 +554,11 @@ delivers to them again. Then:
 - **Everyone delivered** (or dropped by policy): delete the object (or tag it, under `retain`) and delete the SQS
   message.
 - **Any temporary failure** (a `4xx`, a timeout, an unreachable server): keep everything and retry after a backoff,
-  until it succeeds or SQS moves the message to the DLQ after `maxReceiveCount` receives.
+  until it succeeds or SQS moves the message to the DLQ after `maxReceiveCount` receives. The backoff is random
+  and its ceiling doubles with each attempt, from 1 second up to `BACKOFF_CAP`, so mail doesn't arrive the moment a
+  server comes back: each message waits out its current backoff, up to 15 minutes by default. Restarting the
+  bridge doesn't shorten the wait. A lower `BACKOFF_CAP` recovers faster but uses up
+  `maxReceiveCount` sooner, so a long outage reaches the DLQ earlier ([Retention](#retention)).
 - **Otherwise, a permanent failure** (a `5xx`, an unknown recipient): send the message to the DLQ with the failed
   recipients' indices, delete it from the source queue and keep the object. A later redrive delivers only those.
 
@@ -650,9 +654,10 @@ Before relying on the bridge for real mail:
       `outcome="setup"` rises by one and the DLQ stays empty ([SES receipt rule](#ses-receipt-rule)). Report it if
       a `bad_notification` reached the DLQ instead.
 - [ ] **An ordinary message** from an outside sender to a mapped address arrives in the mailbox, and the object is
-      deleted (or tagged, under `retain`). Report the outcome, and whether `seslmtp_unvalidated_bodies_total` rose
-      (whether SES objects carry a checksum). If it went to the DLQ as `encrypted_object_unsupported`, SES put
-      `x-amz-*` metadata on an unencrypted object: report that urgently, it affects every message.
+      deleted (or tagged, under `retain`). `seslmtp_unvalidated_bodies_total` should stay 0 (SES
+      objects are expected to carry a checksum the bridge checks); report it if it rises. If the message went to the
+      DLQ as `encrypted_object_unsupported`, SES put `x-amz-*` metadata on an unencrypted object: report that
+      urgently, it affects every message.
 - [ ] **The object key**: report the stored key's shape (`inbound/<id>`, with no doubled `/`).
 - [ ] **Headers**: report whether the stored message has SES's `X-SES-*` and `Authentication-Results` headers.
 - [ ] **A message with an empty envelope sender** (`MAIL FROM:<>`), sent straight to
