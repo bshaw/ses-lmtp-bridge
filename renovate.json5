@@ -18,7 +18,41 @@
         '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[a-z_]+=(?<currentValue>\\S+)',
       ],
     },
+    {
+      // The base of the published image. CI verifies distroless's signature on every new pin.
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.ko\\.yaml$/'],
+      matchStrings: [
+        'defaultBaseImage: (?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})',
+      ],
+      datasourceTemplate: 'docker',
+    },
+    {
+      // The Dovecot and AWS Emulator images the tests run.
+      customType: 'regex',
+      managerFilePatterns: ['/^internal/testutil/[^/]+/[^/]+\\.go$/'],
+      matchStrings: [
+        'const Image = "(?<depName>[^\\s:@"]+):(?<currentValue>[^\\s@"]+)@(?<currentDigest>sha256:[a-f0-9]{64})"',
+      ],
+      datasourceTemplate: 'docker',
+    },
+    {
+      // The package in the AWS Emulator image. Once an update merges, testenv-images publishes the new image and
+      // the manager above picks up its tag, so a new version takes two PRs.
+      customType: 'regex',
+      managerFilePatterns: ['/^test/images/aws-emulator/Containerfile$/'],
+      matchStrings: ['ARG EMULATOR_VERSION=(?<currentValue>\\d+(?:\\.\\d+){3})'],
+      depNameTemplate: 'aws-emulator',
+      datasourceTemplate: 'custom.aws-emulator-lts',
+      versioningTemplate: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)$',
+    },
   ],
+  customDatasources: {
+    'aws-emulator-lts': {
+      defaultRegistryUrlTemplate: 'https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/versions.json',
+      transformTemplates: ['{"releases": [versions[releaseStream="LTS"].{"version": version}]}'],
+    },
+  },
   vulnerabilityAlerts: {
     labels: ['security'],
     schedule: ['at any time'],
@@ -58,6 +92,63 @@
       // Go minors can change crypto/tls defaults (invariant 6), so the owner reviews them.
       matchDatasources: ['golang-version'],
       matchUpdateTypes: ['minor'],
+      automerge: false,
+    },
+    {
+      // These sources publish no release dates, so minimumReleaseAge would hold their updates forever. The base and
+      // our own emulator image are signed, and CI verifies that; the emulator package is GPG-verified as it's built.
+      matchManagers: ['custom.regex'],
+      matchDepNames: [
+        'gcr.io/distroless/static-debian13',
+        'ghcr.io/bshaw/ses-lmtp-bridge-testenv/aws-emulator',
+        'aws-emulator',
+      ],
+      minimumReleaseAgeBehaviour: 'timestamp-optional',
+    },
+    {
+      // `fix`, because it changes the published image: release-please then proposes a release. The short topic
+      // keeps the PR title within the 50 characters CI allows (as do the ones below).
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['gcr.io/distroless/static-debian13'],
+      semanticCommitType: 'fix',
+      commitMessageTopic: 'base image',
+      schedule: ['* 0-3 * * 1'],
+    },
+    {
+      // Upstream rebuilds this tag often, so look only in the first week of each month: a rebuild is held for its
+      // first 3 days, so a shorter window could miss it. No signature covers this image; that hold is the only
+      // automatic check on where it came from.
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['docker.io/dovecot/dovecot'],
+      commitMessageTopic: 'dovecot image',
+      schedule: ['* 0-3 1-7 * *'],
+    },
+    {
+      // The docs name the Dovecot version, so a person updates them with it.
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['docker.io/dovecot/dovecot'],
+      matchUpdateTypes: ['minor', 'patch'],
+      automerge: false,
+    },
+    {
+      // Works around https://github.com/renovatebot/renovate/issues/45236, which leaves the age check on a digest PR
+      // pending forever. Docker Hub gives dates, so a new digest still waits 3 days before its PR opens.
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['docker.io/dovecot/dovecot'],
+      matchUpdateTypes: ['digest'],
+      minimumReleaseAgeBehaviour: 'timestamp-optional',
+    },
+    {
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['ghcr.io/bshaw/ses-lmtp-bridge-testenv/aws-emulator'],
+      commitMessageTopic: 'emulator image',
+    },
+    {
+      // Merge by hand once testenv-images is green: it checks the package, but isn't a required check.
+      matchManagers: ['custom.regex'],
+      matchDepNames: ['aws-emulator'],
+      commitMessageTopic: 'emulator',
+      schedule: ['* 0-3 1 * *'],
       automerge: false,
     },
   ],
