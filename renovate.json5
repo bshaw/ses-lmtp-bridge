@@ -151,5 +151,17 @@
       schedule: ['* 0-3 1 * *'],
       automerge: false,
     },
+    {
+      // The base of the AWS Emulator test image. Its registry publishes no dates, so minimumReleaseAge would hold a new
+      // build forever. No signature covers it either, so review it and merge by hand once testenv-images is green.
+      // Only new builds of the pinned version: a new Amazon Linux version stays held until someone plans the move.
+      matchManagers: ['dockerfile'],
+      matchDepNames: ['public.ecr.aws/amazonlinux/amazonlinux'],
+      matchUpdateTypes: ['digest'],
+      minimumReleaseAgeBehaviour: 'timestamp-optional',
+      commitMessageTopic: 'amazon linux',
+      schedule: ['* 0-3 1 * *'],
+      automerge: false,
+    },
   ],
 }
