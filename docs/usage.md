@@ -137,9 +137,7 @@ The official `dovecot/dovecot` 2.4 image already listens for LMTPS on port 31024
 
 ```text
 # /etc/dovecot/conf.d/zz-seslmtp.conf
-# Only TLS 1.3 with ML-KEM hybrid key exchange.
-ssl_min_protocol = TLSv1.3
-ssl_curve_list = X25519MLKEM768
+# Add the TLS settings here: option A or B below (B is recommended).
 
 # Only the users you list exist. The image's default accepts any user name.
 userdb passwd-file {
@@ -154,8 +152,35 @@ auth_username_chars =
 
 `/etc/dovecot/users` holds one line per mailbox, in passwd-file format: `alice@example.com:::::::`.
 
+Then choose where Dovecot accepts only post-quantum TLS 1.3, and add one of these to the same file. The bridge's
+connection is post-quantum with either, because the bridge refuses anything else; these settings make the server
+refuse it too. (With OpenSSL 3.5 or later, Dovecot's defaults already accept the bridge.)
+
+Option B is recommended, because it protects everyone's connections to the server, not only the bridge's. Not every
+mail app, webmail or relay supports post-quantum TLS yet, though, and one that doesn't can no longer connect. Check
+what your environment uses and requires before you choose; the bridge can't check it for you.
+
+**Option A: LMTP only.** Mail apps, webmail and everything else on the server keep Dovecot's own TLS settings. Use
+this if something you depend on doesn't support `X25519MLKEM768`, or until you've checked.
+
+```text
+protocol lmtp {
+  ssl_min_protocol = TLSv1.3
+  ssl_curve_list = X25519MLKEM768
+}
+```
+
+**Option B: the whole server (recommended).** IMAP, POP3, submission and ManageSieve clients (webmail included) must
+negotiate `X25519MLKEM768` over TLS 1.3, or they can't connect over TLS. The same goes for TLS connections Dovecot
+itself makes, for example to a submission relay. Test each of them before you rely on it.
+
+```text
+ssl_min_protocol = TLSv1.3
+ssl_curve_list = X25519MLKEM768
+```
+
 The image's service binaries need the `SYS_CHROOT` capability (`--cap-add SYS_CHROOT`). On a distribution
-package, check `openssl version` and `doveconf ssl_min_protocol ssl_curve_list`, and add an LMTPS listener:
+package, check `openssl version` and add an LMTPS listener:
 
 ```text
 service lmtp {
@@ -165,6 +190,9 @@ service lmtp {
   }
 }
 ```
+
+To check the TLS settings LMTP uses, run `doveconf -f protocol=lmtp ssl_min_protocol ssl_curve_list`. Without
+`-f protocol=lmtp` it shows the server-wide values, which leave out option A.
 
 Two Dovecot settings are worth knowing:
 
@@ -574,7 +602,7 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
 | `AWS rejected the credentials or permissions`, then `/healthz` fails | Credentials or IAM | Fix the IAM policy, or the credentials and then recreate the container (a `podman restart` keeps the old environment). |
 | `AWS rejected the request time; check the clock (NTP)` | Clock skew | Fix the host clock. |
 | `AWS connection refused by the post-quantum TLS policy` | A proxy or endpoint without ML-KEM, or a TLS-intercepting proxy | Use a CONNECT proxy, or no proxy. |
-| `LMTP transaction ended early`, `reason` `tls_policy` | The LMTP server can't negotiate ML-KEM | Upgrade OpenSSL to 3.5+, set `ssl_curve_list`. Mail waits in SQS. |
+| `LMTP transaction ended early`, `reason` `tls_policy` | The LMTP server can't negotiate ML-KEM | Upgrade OpenSSL to 3.5+, set `ssl_curve_list` for LMTP ([Dovecot example](#dovecot-example)). Mail waits in SQS. |
 | Same, `reason` `tls_verify` | Certificate doesn't verify | Check `LMTP_TLS_CA_FILE` and `LMTP_TLS_SERVER_NAME`. |
 | Same, `reason` `connection` | Server unreachable | Check the network path. Mail waits in SQS. |
 | `message sent to the DLQ`, `reason` `unknown_recipient` | The map doesn't list a recipient SES accepted | Fix the map or the receipt rule, restart, redrive. |
