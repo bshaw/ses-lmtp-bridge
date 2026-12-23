@@ -938,8 +938,8 @@ message of only such recipients completes.
 | Model | The §3.6 outcome table: every combination of the four recipient states, crash at every step boundary, verdicts, redrive | Every PR |
 | Fuzz | Notification parser, reply parser, address parser, dot-stuffing writer (round trip), tag codec (round trip), differential against a naive reference | 30 s per target on PRs; longer nightly |
 | Contract | The same LMTP scenarios against `lmtpfake` and real Dovecot 2.4.5, compared on `(stage, code, enhanced code, count)` | Integration job |
-| Integration | `objstore`, `queue`, `awsclient` against the AWS Emulator behind a PQ-only TLS proxy, plus a fault proxy for throttling, 5xx, resets, latency and clock skew | Every PR |
-| End to end | The built image, the emulator (envelope and raw SNS subscriptions, DLQ with redrive) and Dovecot; assertions on the Maildir, queues, DLQ attributes, tags, deletion, metrics and logs; kill tests; read-only root with no tmpfs | Every PR (amd64), nightly (arm64) |
+| Integration | `objstore`, `queue`, `awsclient` against the AWS Emulator behind a PQ-only TLS proxy, plus a fault proxy for throttling, 5xx, resets, latency and clock skew | Every PR, amd64 and arm64 |
+| End to end | The built image, the emulator (envelope and raw SNS subscriptions, DLQ with redrive) and Dovecot; assertions on the Maildir, queues, DLQ attributes, tags, deletion, metrics and logs; kill tests; read-only root with no tmpfs | Every PR, amd64 and arm64 |
 | Mutation | Planted-defect suite (one mutant per invariant, all must die) and `gremlins` on core packages | PRs touching core packages; weekly |
 
 - **lmtpfake** is written here (no maintained LMTP fault-injection server exists). It is strict: it rejects bare CR
