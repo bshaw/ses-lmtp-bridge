@@ -137,9 +137,7 @@ The official `dovecot/dovecot` 2.4 image already listens for LMTPS on port 31024
 
 ```text
 # /etc/dovecot/conf.d/zz-seslmtp.conf
-# Only TLS 1.3 with ML-KEM hybrid key exchange, for the whole server (see below).
-ssl_min_protocol = TLSv1.3
-ssl_curve_list = X25519MLKEM768
+# Add the TLS settings here: option A or B below.
 
 # Only the users you list exist. The image's default accepts any user name.
 userdb passwd-file {
@@ -154,14 +152,13 @@ auth_username_chars =
 
 `/etc/dovecot/users` holds one line per mailbox, in passwd-file format: `alice@example.com:::::::`.
 
-**The two `ssl_` settings above apply to the whole server**, not only to LMTP. They make Dovecot refuse everything
-but post-quantum TLS 1.3, for:
+Then choose where Dovecot accepts only post-quantum TLS 1.3, and add one of these to the same file. The bridge's
+connection is post-quantum with either, because the bridge refuses anything else; these settings make the server
+refuse it too. (With OpenSSL 3.5 or later, Dovecot's defaults already accept the bridge.)
 
-- **clients of its other services:** an IMAP, POP3, submission or ManageSieve client (webmail included) that can't
-  negotiate `X25519MLKEM768` can no longer connect over TLS;
-- **TLS connections Dovecot itself makes**, for example to a submission relay that doesn't support it yet.
-
-If any of those aren't ready, replace the two lines with this, which limits them to the LMTP service:
+**Option A: LMTP only.** Mail apps, webmail and everything else on the server keep Dovecot's own TLS settings. Choose
+this if people also read their mail from this server and you aren't sure all their clients support
+`X25519MLKEM768`.
 
 ```text
 protocol lmtp {
@@ -170,9 +167,15 @@ protocol lmtp {
 }
 ```
 
-Everything else then keeps Dovecot's own TLS settings. The bridge's connection is post-quantum either way, because
-the bridge refuses anything else. The settings make the server refuse it too; with OpenSSL 3.5 or later, Dovecot's
-defaults already accept the bridge.
+**Option B: the whole server.** This is stricter: IMAP, POP3, submission and ManageSieve clients (webmail included)
+that can't negotiate `X25519MLKEM768` can no longer connect over TLS. It also covers TLS connections Dovecot itself
+makes, for example to a submission relay. Choose this only if everything that connects to the server, and
+everything it connects to, supports `X25519MLKEM768`; a server that nothing but the bridge uses is the simple case.
+
+```text
+ssl_min_protocol = TLSv1.3
+ssl_curve_list = X25519MLKEM768
+```
 
 The image's service binaries need the `SYS_CHROOT` capability (`--cap-add SYS_CHROOT`). On a distribution
 package, check `openssl version` and add an LMTPS listener:
@@ -187,7 +190,7 @@ service lmtp {
 ```
 
 To check the TLS settings LMTP uses, run `doveconf -f protocol=lmtp ssl_min_protocol ssl_curve_list`. Without
-`-f protocol=lmtp` it shows the server-wide values, which leave out anything set in a `protocol lmtp` block.
+`-f protocol=lmtp` it shows the server-wide values, which leave out option A.
 
 Two Dovecot settings are worth knowing:
 
