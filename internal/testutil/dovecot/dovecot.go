@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-// Package dovecot runs Dovecot's LMTP server for integration tests (design §10), with one of four test
+// Package dovecot runs Dovecot's LMTP server for integration tests (design §10), with one of five test
 // profiles. Each server has its own CA and accepts LMTPS with TLS 1.3 and ML-KEM key exchange only.
 //
 // The test users are alice, carol and bob.ünicode, which accept mail, and full, whose mailbox holds the
@@ -42,6 +42,7 @@ const (
 	RcptCheck Profile = "rcptcheck" // quota checked at RCPT
 	Limits    Profile = "limits"    // messages over 1 KiB rejected; LHLO advertises SIZE 1024
 	TempFail  Profile = "tempfail"  // a full mailbox is 452 4.2.2
+	LMTPTLS   Profile = "lmtptls"   // as Default, but only LMTP is limited to PQ TLS, not IMAPS
 )
 
 // settings are the values each profile must show in doveconf, besides the TLS settings every profile
@@ -51,16 +52,18 @@ var settings = map[Profile]map[string]string{
 	RcptCheck: {"lmtp_rcpt_check_quota": "yes", "quota_full_tempfail": "no", "quota_mail_size": "unlimited"},
 	Limits:    {"lmtp_rcpt_check_quota": "no", "quota_full_tempfail": "no", "quota_mail_size": "1k"},
 	TempFail:  {"lmtp_rcpt_check_quota": "no", "quota_full_tempfail": "yes", "quota_mail_size": "unlimited"},
+	LMTPTLS:   {"lmtp_rcpt_check_quota": "no", "quota_full_tempfail": "no", "quota_mail_size": "unlimited"},
 }
 
 // Groups are the key exchange groups the server accepts.
 var Groups = []tls.CurveID{tls.X25519MLKEM768}
 
 const (
-	port    = 31024 // LMTPS
-	confDir = "/etc/dovecot/conf.d/"
-	vmail   = 1000 // the image's vmail user and group
-	users   = "alice@example.com:::::::\n" +
+	port      = 31024 // LMTPS
+	imapsPort = 31993
+	confDir   = "/etc/dovecot/conf.d/"
+	vmail     = 1000 // the image's vmail user and group
+	users     = "alice@example.com:::::::\n" +
 		"carol@example.com:::::::\n" +
 		"bob.ünicode@example.com:::::::\n" +
 		"full@example.com:::::::userdb_quota_message_count=1\n"
@@ -71,10 +74,11 @@ var conf embed.FS
 
 // Server is a running Dovecot.
 type Server struct {
-	Addr    string // the LMTPS port on 127.0.0.1
-	RootCAs *x509.CertPool
-	CAPEM   []byte // the CA that RootCAs holds, for a client in another container
-	c       *container.Container
+	Addr      string // the LMTPS port on 127.0.0.1
+	IMAPSAddr string // the IMAPS port on 127.0.0.1
+	RootCAs   *x509.CertPool
+	CAPEM     []byte // the CA that RootCAs holds, for a client in another container
+	c         *container.Container
 }
 
 // Start runs Dovecot with profile p for the rest of the test, and checks that the profile applied.
@@ -91,13 +95,18 @@ func Start(tb testing.TB, p Profile) *Server {
 		image = v
 	}
 	cert := testcert.New(tb, ServerName)
+	tlsConf := "conf/tls-server.conf"
+	if p == LMTPTLS {
+		tlsConf = "conf/tls-lmtp.conf"
+	}
 	files := []container.File{
 		{Path: confDir + "zz-seslmtp-base.conf", Contents: read(tb, "conf/base.conf")},
+		{Path: confDir + "zz-seslmtp-tls.conf", Contents: read(tb, tlsConf)},
 		{Path: "/etc/dovecot/test-users", Contents: []byte(users)},
 		{Path: "/etc/dovecot/ssl/tls.crt", Contents: cert.CertPEM, UID: vmail, GID: vmail},
 		{Path: "/etc/dovecot/ssl/tls.key", Contents: cert.KeyPEM, Mode: 0o600, UID: vmail, GID: vmail},
 	}
-	if p != Default {
+	if p != Default && p != LMTPTLS {
 		files = append(files, container.File{
 			Path: confDir + "zz-seslmtp-profile.conf", Contents: read(tb, "conf/profile-"+string(p)+".conf"),
 		})
@@ -105,9 +114,12 @@ func Start(tb testing.TB, p Profile) *Server {
 	// The image gives its service binaries cap_sys_chroot as a file capability (its confined mode), and
 	// the kernel refuses to run them unless the container may hold it.
 	c := container.Start(tb, container.Spec{
-		Image: image, Ports: []int{port}, Files: files, Options: []string{"--cap-add", "SYS_CHROOT"},
+		Image: image, Ports: []int{port, imapsPort}, Files: files,
+		Options: []string{"--cap-add", "SYS_CHROOT"},
 	})
-	s := &Server{Addr: c.Addr(port), RootCAs: cert.RootCAs, CAPEM: cert.CAPEM, c: c}
+	s := &Server{
+		Addr: c.Addr(port), IMAPSAddr: c.Addr(imapsPort), RootCAs: cert.RootCAs, CAPEM: cert.CAPEM, c: c,
+	}
 	s.waitReady(tb, c)
 	checkSettings(tb, c, want)
 	fill(tb, c)
@@ -223,10 +235,11 @@ func (s *Server) tlsConfig() *tls.Config {
 	}
 }
 
-// checkSettings fails the test unless doveconf shows every wanted value.
+// checkSettings fails the test unless doveconf shows every wanted value as LMTP sees it. Without the filter,
+// doveconf leaves out what a protocol lmtp block sets.
 func checkSettings(tb testing.TB, c *container.Container, want map[string]string) {
 	tb.Helper()
-	args := []string{"/dovecot/bin/doveconf"}
+	args := []string{"/dovecot/bin/doveconf", "-f", "protocol=lmtp"}
 	for k := range want {
 		args = append(args, k)
 	}

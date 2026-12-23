@@ -945,12 +945,13 @@ message of only such recipients completes.
 - **lmtpfake** is written here (no maintained LMTP fault-injection server exists). It is strict: it rejects bare CR
   or LF and unstuffed dots, asserts that received bytes never exceed the declared SIZE, and runs over TLS only with
   a per-test CA and PQ-only groups.
-- **Dovecot test profiles:** `default`, `rcptcheck`, `limits` and `tempfail`, each with a self-check: `doveconf`
-  must show the profile's settings and the TLS settings. `internal/testutil/dovecot` runs Dovecot's own image,
-  pinned by digest only, since no upstream signature covers it (`SESLMTP_DOVECOT_IMAGE` replaces it), with a per-run
-  CA and LMTPS limited to TLS 1.3 and `X25519MLKEM768`. The container may hold `CAP_SYS_CHROOT`, which the image's
-  service binaries carry as a file capability, and nothing else. The contract tests live in `internal/lmtp` and run
-  with the integration tests.
+- **Dovecot test profiles:** `default`, `rcptcheck`, `limits`, `tempfail` and `lmtptls` (PQ-only TLS set for LMTP
+  alone, so other listeners keep Dovecot's defaults), each with a self-check: `doveconf -f protocol=lmtp` must show
+  the profile's settings and the TLS settings. `internal/testutil/dovecot` runs Dovecot's own image, pinned by digest
+  only, since no upstream signature covers it (`SESLMTP_DOVECOT_IMAGE` replaces it), with a per-run CA and LMTPS
+  limited to TLS 1.3 and `X25519MLKEM768`. The container may hold `CAP_SYS_CHROOT`, which the image's service binaries
+  carry as a file capability, and nothing else. The contract tests live in `internal/lmtp` and run with the
+  integration tests.
 - **PQ enforcement:** a unit test inspects the transport of every constructed SDK client and credential provider (SQS,
   S3, STS, web identity); the LMTP ClientHello is asserted to offer only TLS 1.3 and PQ groups; integration and e2e put
   a PQ-only proxy in front of the emulator, so any classical-capable path fails.
