@@ -137,7 +137,7 @@ The official `dovecot/dovecot` 2.4 image already listens for LMTPS on port 31024
 
 ```text
 # /etc/dovecot/conf.d/zz-seslmtp.conf
-# Add the TLS settings here: option A or B below.
+# Add the TLS settings here: option A or B below (B is recommended).
 
 # Only the users you list exist. The image's default accepts any user name.
 userdb passwd-file {
@@ -156,9 +156,12 @@ Then choose where Dovecot accepts only post-quantum TLS 1.3, and add one of thes
 connection is post-quantum with either, because the bridge refuses anything else; these settings make the server
 refuse it too. (With OpenSSL 3.5 or later, Dovecot's defaults already accept the bridge.)
 
-**Option A: LMTP only.** Mail apps, webmail and everything else on the server keep Dovecot's own TLS settings. Choose
-this if people also read their mail from this server and you aren't sure all their clients support
-`X25519MLKEM768`.
+Option B is recommended, because it protects everyone's connections to the server, not only the bridge's. Not every
+mail app, webmail or relay supports post-quantum TLS yet, though, and one that doesn't can no longer connect. Check
+what your environment uses and requires before you choose; the bridge can't check it for you.
+
+**Option A: LMTP only.** Mail apps, webmail and everything else on the server keep Dovecot's own TLS settings. Use
+this if something you depend on doesn't support `X25519MLKEM768`, or until you've checked.
 
 ```text
 protocol lmtp {
@@ -167,10 +170,9 @@ protocol lmtp {
 }
 ```
 
-**Option B: the whole server.** This is stricter: IMAP, POP3, submission and ManageSieve clients (webmail included)
-that can't negotiate `X25519MLKEM768` can no longer connect over TLS. It also covers TLS connections Dovecot itself
-makes, for example to a submission relay. Choose this only if everything that connects to the server, and
-everything it connects to, supports `X25519MLKEM768`; a server that nothing but the bridge uses is the simple case.
+**Option B: the whole server (recommended).** IMAP, POP3, submission and ManageSieve clients (webmail included) must
+negotiate `X25519MLKEM768` over TLS 1.3, or they can't connect over TLS. The same goes for TLS connections Dovecot
+itself makes, for example to a submission relay. Test each of them before you rely on it.
 
 ```text
 ssl_min_protocol = TLSv1.3
