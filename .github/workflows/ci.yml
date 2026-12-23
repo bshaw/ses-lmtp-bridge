@@ -89,9 +89,18 @@ jobs:
           done < <(git ls-files -- '*go.mod' '*go.work' ':!*testdata/*')
           exit "$status"
 
+  # The published image is built for both architectures, so these three jobs run on both (design §10).
   go:
-    name: go
-    runs-on: ubuntu-24.04
+    name: go (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     permissions:
       contents: read # check out the code
@@ -115,8 +124,16 @@ jobs:
         run: make lint test cover build
 
   integration:
-    name: integration
-    runs-on: ubuntu-24.04
+    name: integration (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
       contents: read # check out the code
@@ -154,8 +171,16 @@ jobs:
         run: podman rm -f --filter label=io.github.bshaw.ses-lmtp-bridge.test=1
 
   e2e:
-    name: e2e
-    runs-on: ubuntu-24.04
+    name: e2e (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
       contents: read # check out the code

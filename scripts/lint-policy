@@ -9,7 +9,7 @@
 #     line marked "want forbidigo"; golangci-lint must report exactly those lines.
 #  3. No build constraints in production code: no //go:build or // +build line and no GOOS or GOARCH
 #     file-name suffix outside _test.go files, internal/testutil/ and test/ (#62). The tests and the
-#     coverage gate build one configuration (race, linux/amd64, no tags); a constrained file could ship
+#     coverage gate build one configuration (race, linux, no tags); a constrained file could ship
 #     in the binary untested and unseen by `make cover`.
 set -euo pipefail
 
