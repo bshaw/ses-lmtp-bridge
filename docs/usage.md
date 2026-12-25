@@ -240,8 +240,9 @@ code, the same list `--help` prints. The required ones are `SQS_QUEUE_URL`, `DLQ
 `CONFIG_FILE` and `LMTP_ADDR`; the [quick start](#quick-start) shows them together. Some notes that the list
 can't hold:
 
-- `S3_KEY_PREFIX`: **set it whenever the S3 action has a prefix.** SES notifications usually name the object
-  without its prefix, so the bridge adds this one.
+- `S3_KEY_PREFIX`: **set it whenever the S3 action has a prefix.** The bridge rejects a notification that states
+  another prefix, and adds this one when a notification states no prefix at all (AWS documents that form, though
+  SES has been seen to include the prefix).
 - `S3_BUCKET` and `SNS_TOPIC_ARN` are defence in depth behind IAM and the queue policy. A notification that fails
   one goes to the DLQ as `unsupported_notification`.
 - `BACKOFF_CAP` is part of the retry horizon that start-up checks against the queues ([Retention](#retention)).
