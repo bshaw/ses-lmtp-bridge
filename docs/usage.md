@@ -602,7 +602,7 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
 | `AWS rejected the credentials or permissions`, then `/healthz` fails | Credentials or IAM | Fix the IAM policy, or the credentials and then recreate the container (a `podman restart` keeps the old environment). |
 | `AWS rejected the request time; check the clock (NTP)` | Clock skew | Fix the host clock. |
 | `AWS connection refused by the post-quantum TLS policy` | A proxy or endpoint without ML-KEM, or a TLS-intercepting proxy | Use a CONNECT proxy, or no proxy. |
-| `LMTP transaction ended early`, `reason` `tls_policy` | The LMTP server can't negotiate ML-KEM | Upgrade OpenSSL to 3.5+, set `ssl_curve_list` for LMTP ([Dovecot example](#dovecot-example)). Mail waits in SQS. |
+| `LMTP transaction ended early`, `reason` `tls_policy` | The LMTP server can't negotiate ML-KEM, `LMTP_ADDR` is a port that doesn't speak TLS, or, with `LMTP_TLS_MODE=starttls`, the server doesn't offer STARTTLS | Upgrade OpenSSL to 3.5+, set `ssl_curve_list` for LMTP ([Dovecot example](#dovecot-example)). For a plaintext port, use the LMTPS port, or `LMTP_TLS_MODE=starttls` if the server offers STARTTLS. Mail waits in SQS. |
 | Same, `reason` `tls_verify` | Certificate doesn't verify | Check `LMTP_TLS_CA_FILE` and `LMTP_TLS_SERVER_NAME`. |
 | Same, `reason` `connection` | Server unreachable | Check the network path. Mail waits in SQS. |
 | `message sent to the DLQ`, `reason` `unknown_recipient` | The map doesn't list a recipient SES accepted | Fix the map or the receipt rule, restart, redrive. |
