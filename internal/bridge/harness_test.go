@@ -412,8 +412,18 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// newEnv builds a bridge with the default policies. edit can change the configuration before New.
+// newEnv builds a bridge with the default policies, and checks its output when the test ends. edit can change the
+// configuration before New.
 func newEnv(t *testing.T, edit ...func(e *env)) *env {
+	t.Helper()
+	e := buildEnv(t, edit...)
+	t.Cleanup(e.checkPrivacy)
+	return e
+}
+
+// buildEnv is newEnv for a caller that calls checkPrivacy itself. The testing package keeps what a cleanup refers to
+// until the parent test ends, which is too much memory for a test that builds thousands.
+func buildEnv(t *testing.T, edit ...func(e *env)) *env {
 	t.Helper()
 	r := &rec{}
 	e := &env{
@@ -453,7 +463,6 @@ func newEnv(t *testing.T, edit ...func(e *env)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.checkPrivacy)
 	return e
 }
 
