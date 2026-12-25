@@ -542,7 +542,7 @@ most:
 | `sqs_message_id` | The SQS message ID. |
 | `reason` | A DLQ reason or an LMTP failure reason (below). |
 | `index`, `recipients`, `failed_indices` | A recipient's position in the notification's list, and counts (`failed_indices` is a count in logs; the positions are in the DLQ attribute). Never addresses. |
-| `stage`, `code`, `enhanced` | Where an LMTP transaction ended and the server's reply code. |
+| `stage`, `code`, `enhanced` | Where an LMTP transaction ended and the server's reply code (`code` is 0 when there was no usable reply; `enhanced` is left out when there was no usable enhanced code). |
 | `op`, `class` | The AWS operation and error class (`auth`, `throttle`, `network`, `tls_policy`, `clock_skew`, ...). |
 | `redrive_by` | Logged when a redriven message arrives after its `bridge_redrive_by` deadline ([Dead-letter queue](#dead-letter-queue)). |
 

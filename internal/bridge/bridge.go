@@ -186,8 +186,8 @@ func (a *attempt) run(ctx context.Context) {
 			e.Reason, e.SESMessageID = pe.Reason.String(), pe.SESMessageID
 			a.received = pe.Received
 		}
-		a.log.Warn(ctx, "notification rejected", obs.Token("reason", e.Reason),
-			obs.Token("ses_message_id", e.SESMessageID))
+		a.log.Warn(ctx, "notification rejected",
+			withToken([]obs.Attr{obs.Token("reason", e.Reason)}, "ses_message_id", e.SESMessageID)...)
 		a.deadLetter(ctx, e)
 		return
 	}
@@ -403,9 +403,10 @@ func (a *attempt) delivered(ctx context.Context, targets []mailbox.Target, d lmt
 	}
 	if e, ok := errors.AsType[*lmtp.Error](d.Err); ok {
 		mt.lmtpFailures.Inc(e.Stage.String(), e.Reason.String())
-		a.log.Warn(ctx, "LMTP transaction ended early", obs.Token("stage", e.Stage.String()),
-			obs.Token("reason", e.Reason.String()), obs.Int("code", int64(e.Code)),
-			obs.Token("enhanced", e.Enhanced.String()), obs.Bool("committed", d.Committed))
+		a.log.Warn(ctx, "LMTP transaction ended early", withToken([]obs.Attr{
+			obs.Token("stage", e.Stage.String()), obs.Token("reason", e.Reason.String()),
+			obs.Int("code", int64(e.Code)), obs.Bool("committed", d.Committed),
+		}, "enhanced", e.Enhanced.String())...)
 	}
 	some := false
 	for k, t := range targets {
@@ -423,10 +424,11 @@ func (a *attempt) delivered(ctx context.Context, targets []mailbox.Target, d lmt
 			a.setTargets(t1(t), stateTemp, "")
 		}
 		if r.Outcome != lmtp.Delivered {
-			a.log.Info(ctx, "recipient not delivered", obs.Int("index", int64(t.Indices[0])),
-				obs.Token("outcome", r.Outcome.String()), obs.Token("reason", r.Reason.String()),
-				obs.Token("stage", r.Stage.String()), obs.Int("code", int64(r.Code)),
-				obs.Token("enhanced", r.Enhanced.String()))
+			a.log.Info(ctx, "recipient not delivered", withToken([]obs.Attr{
+				obs.Int("index", int64(t.Indices[0])), obs.Token("outcome", r.Outcome.String()),
+				obs.Token("reason", r.Reason.String()), obs.Token("stage", r.Stage.String()),
+				obs.Int("code", int64(r.Code)),
+			}, "enhanced", r.Enhanced.String())...)
 		}
 	}
 	if some {
@@ -766,16 +768,24 @@ func (a *attempt) awsError(ctx context.Context, op string, err error) {
 		class = awsclient.ClassCanceled
 	}
 	a.b.cfg.Metrics.awsErrors.Inc(op, class.String())
-	attrs := []obs.Attr{
-		obs.Token("op", op), obs.Token("class", class.String()), obs.Token("code", awsclient.Code(err)),
-		obs.Int("status", int64(awsclient.Status(err))),
-	}
+	attrs := withToken([]obs.Attr{
+		obs.Token("op", op), obs.Token("class", class.String()), obs.Int("status", int64(awsclient.Status(err))),
+	}, "code", awsclient.Code(err))
 	msg, loud := awsLog(class)
 	if loud {
 		a.log.Error(ctx, msg, attrs...)
 	} else {
 		a.log.Warn(ctx, msg, attrs...)
 	}
+}
+
+// withToken adds a token to attrs, or nothing when v is empty: a value that is absent (no AWS error code, enhanced
+// status code or SES message ID) must not look like one obs refused to log, which it writes as "[invalid]".
+func withToken(attrs []obs.Attr, k obs.Key, v string) []obs.Attr {
+	if v == "" {
+		return attrs
+	}
+	return append(attrs, obs.Token(k, v))
 }
 
 // awsLog picks the log message for a failed AWS call, and whether it's logged loudly: credential,
