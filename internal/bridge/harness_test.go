@@ -474,6 +474,10 @@ func (e *env) checkPrivacy() {
 			secrets = append(secrets, tag.Value)
 		}
 	}
+	// An absent value is left out: this marker is for values obs refused to log.
+	if out := e.logs.String(); strings.Contains(out, obs.Invalid) {
+		e.t.Errorf("a log line has a refused value:\n%s", out)
+	}
 	outs := []string{e.logs.String(), m.String()}
 	for _, s := range settlers {
 		for _, d := range s.dlq() {
