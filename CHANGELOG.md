@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/bshaw/ses-lmtp-bridge/compare/v0.2.0...v0.2.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* class a non-tls lmtp server as tls_policy ([#100](https://github.com/bshaw/ses-lmtp-bridge/issues/100)) ([481e562](https://github.com/bshaw/ses-lmtp-bridge/commit/481e56254ba37af65210e86607eb1cb34b4e57ea))
+* omit absent values from bridge logs ([#102](https://github.com/bshaw/ses-lmtp-bridge/issues/102)) ([6f78cb5](https://github.com/bshaw/ses-lmtp-bridge/commit/6f78cb5a4e58e7276289eb5dde1c6a5073ad87a9))
+
 ## [0.2.0](https://github.com/bshaw/ses-lmtp-bridge/compare/v0.1.2...v0.2.0) (2026-12-22)
 
 
