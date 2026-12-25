@@ -1025,9 +1025,8 @@ message of only such recipients completes.
 
 These parts of §8 to §11 are planned. Whoever builds one removes it from this list.
 
-- **Tests:** verdicts and redrive in the model test; the planted-defect suite and `gremlins`; the bounded-heap test at
-  40 MB; the e2e kill test; the smoke e2e on the release digest; scrubbed real SES
-  fixtures.
+- **Tests:** the planted-defect suite and `gremlins`; the bounded-heap test at 40 MB; the e2e kill test; the
+  smoke e2e on the release digest; scrubbed real SES fixtures.
 - **CI:** fuzzing (each PR runs only the seed inputs, as ordinary tests); failing on a skipped test in
   `go test -json` output (lint bans the calls); the required-test manifest and minimum test counts;
   `docs/test-matrix.md`; fixture hashes (§9 case 45); the binary size budget; Scorecard and govulncheck (§13);
