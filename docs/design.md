@@ -804,8 +804,8 @@ test/images/           test-only container images (the AWS emulator)
   annotates the index and each platform image with `org.opencontainers.image.source` (this repository, replacing
   the distroless source the platform images inherit), `org.opencontainers.image.revision` (the commit) and, when
   `VERSION` is set, `org.opencontainers.image.version`.
-- Binary size is measured, and CI fails on growth of more than 5% over the recorded budget unless the budget file
-  (owner-reviewed) is raised.
+- Binary size will be measured: CI will fail on growth of more than 5% over the recorded budget unless the budget
+  file (owner-reviewed) is raised.
 - Releases: release-please maintains the release PR; publishing (draft release, ko build and push by digest,
   cosign keyless signature, SBOM and provenance attestations, checksums, publish as an immutable release) runs on
   `main` and waits for the owner's approval. Image tags `vX.Y.Z`, `vX.Y`, `vX`; the Git tag is `vX.Y.Z` only.
