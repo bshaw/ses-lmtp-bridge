@@ -2,9 +2,10 @@
 
 This is the design that the implementation follows. [AGENTS.md](../AGENTS.md) holds the invariants and the rules
 for changing the repository; where this document and AGENTS.md disagree, AGENTS.md wins and this document gets
-fixed. Nothing described here is built yet. Where code differs from "Outcome and ordering" or "Security", the
-code is wrong, not this document. Every change to this file needs the owner's review (CODEOWNERS); agents may
-edit it, on its own or together with the code and tests it describes (AGENTS.md).
+fixed. The bridge described here is built and released; some of the checks around it aren't yet, and
+[§10](#not-built-yet) lists them. Where code differs from "Outcome and ordering" or "Security", the code is wrong,
+not this document. Every change to this file needs the owner's review (CODEOWNERS); agents may edit it, on its own
+or together with the code and tests it describes (AGENTS.md).
 
 Items marked **(open)** are not settled; see [Open questions](#14-open-questions).
 
@@ -752,7 +753,10 @@ internal/bridge/       the per-message state machine; the only place ack orderin
 internal/obs/          JSON slog handler, metrics registry, HTTP endpoints
 internal/testutil/lmtpfake/   scripted in-process LMTP server (tests only)
 internal/testutil/container/  runs test containers through the podman or docker CLI (no dependencies)
+internal/testutil/dovecot/    runs Dovecot with the test profiles (§10)
 internal/testutil/emulator/   the AWS emulator behind a PQ-only TLS proxy
+internal/testutil/testcert/   a throwaway CA and server certificate for TLS test servers
+test/e2e/              end-to-end tests of the built image
 test/images/           test-only container images (the AWS emulator)
 ```
 
@@ -789,8 +793,8 @@ test/images/           test-only container images (the AWS emulator)
   never carry addresses: every label value is declared when its metric is registered, every combination is
   exported from the start at zero, and an undeclared value is dropped and counted in
   `seslmtp_obs_invalid_label_values_total`. `obs` writes the text format version 0.0.4.
-- `docs/operations.md` will list recommended alerts: DLQ depth, oldest message age, `object_missing`,
-  `config_conflict`, TLS policy (AWS and LMTP) and auth errors.
+- The usage guide's [Metrics](usage.md#metrics) section lists the recommended alerts: DLQ depth, oldest message age,
+  `object_missing`, `config_conflict`, TLS policy (AWS and LMTP) and auth errors.
 
 ## 8. Build and release
 
@@ -800,8 +804,8 @@ test/images/           test-only container images (the AWS emulator)
   annotates the index and each platform image with `org.opencontainers.image.source` (this repository, replacing
   the distroless source the platform images inherit), `org.opencontainers.image.revision` (the commit) and, when
   `VERSION` is set, `org.opencontainers.image.version`.
-- Binary size is measured once the code exists; CI then fails on growth of more than 5% over the recorded budget
-  unless the budget file (owner-reviewed) is raised.
+- Binary size is measured, and CI fails on growth of more than 5% over the recorded budget unless the budget file
+  (owner-reviewed) is raised.
 - Releases: release-please maintains the release PR; publishing (draft release, ko build and push by digest,
   cosign keyless signature, SBOM and provenance attestations, checksums, publish as an immutable release) runs on
   `main` and waits for the owner's approval. Image tags `vX.Y.Z`, `vX.Y`, `vX`; the Git tag is `vX.Y.Z` only.
@@ -1016,6 +1020,19 @@ message of only such recipients completes.
   defaults.
 - **Skip detection:** a required-test manifest and minimum test counts.
 - Fixtures use `example.com` and `example.net`. Scrubbed real SES fixtures are a v1.0 requirement.
+
+### Not built yet
+
+These parts of §8 to §11 are planned. Whoever builds one removes it from this list.
+
+- **Tests:** verdicts and redrive in the model test; the planted-defect suite and `gremlins`; the bounded-heap test at
+  40 MB; the e2e kill test; the smoke e2e on the release digest; scrubbed real SES
+  fixtures.
+- **CI:** fuzzing (each PR runs only the seed inputs, as ordinary tests); failing on a skipped test in
+  `go test -json` output (lint bans the calls); the required-test manifest and minimum test counts;
+  `docs/test-matrix.md`; fixture hashes (§9 case 45); the binary size budget; Scorecard and govulncheck (§13);
+  `make` targets for the workflow, shell and go-policy checks (§11).
+- **Linters:** hadolint, markdownlint, typos, editorconfig-checker and a check for SPDX headers.
 
 ## 11. Linting
 
