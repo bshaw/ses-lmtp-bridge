@@ -15,13 +15,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/bshaw/ses-lmtp-bridge/internal/address"
+	"github.com/bshaw/ses-lmtp-bridge/internal/pqtls"
 )
 
 // TLSMode selects implicit TLS or STARTTLS. There is no plaintext mode (design §5.1).
@@ -40,7 +43,7 @@ type Config struct {
 
 	RootCAs      *x509.CertPool // nil: the system roots
 	ServerName   string         // "": the host part of Addr
-	Groups       []tls.CurveID  // a subset of AllowedGroups; empty: DefaultGroups
+	Groups       []tls.CurveID  // a subset of AllowedGroups; empty: pqtls.DefaultGroups
 	Certificates []tls.Certificate
 
 	HeloName string // the LHLO domain
@@ -93,12 +96,12 @@ func New(cfg Config) (*Client, error) {
 	}
 	groups := cfg.Groups
 	if len(groups) == 0 {
-		groups = DefaultGroups
+		groups = pqtls.DefaultGroups()
 	}
-	if err := checkGroups(groups); err != nil {
-		return nil, err
+	if err := pqtls.CheckGroups(groups); err != nil {
+		return nil, fmt.Errorf("lmtp: %w", err)
 	}
-	groups = append([]tls.CurveID(nil), groups...)
+	groups = slices.Clone(groups)
 	if cfg.ServerName == "" {
 		cfg.ServerName = host
 	}
@@ -401,7 +404,7 @@ func (t *txn) handshake(ctx context.Context, stage Stage) bool {
 	tc := tls.Client(t.raw, t.c.tls)
 	err := tc.HandshakeContext(ctx)
 	if err == nil {
-		err = checkState(tc.ConnectionState(), t.c.groups)
+		err = pqtls.Check(tc.ConnectionState(), t.c.groups)
 	}
 	if err != nil {
 		if reason := handshakeReason(err); reason != ReasonConnection {

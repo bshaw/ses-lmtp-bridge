@@ -6,11 +6,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/bshaw/ses-lmtp-bridge/internal/pqtls"
 	"github.com/bshaw/ses-lmtp-bridge/internal/testutil/lmtpfake"
 )
 
@@ -26,7 +29,7 @@ func TestClientHelloOffersOnlyPQ(t *testing.T) {
 		sess := srv.Sessions()[0]
 		want := groups
 		if want == nil {
-			want = DefaultGroups
+			want = pqtls.DefaultGroups()
 		}
 		if !slices.Equal(sess.HelloVersion, []uint16{tls.VersionTLS13}) {
 			t.Errorf("groups %v: offered versions %x, want only TLS 1.3", groups, sess.HelloVersion)
@@ -105,37 +108,53 @@ func TestTLSFailures(t *testing.T) {
 	}
 }
 
-func TestCheckState(t *testing.T) {
+// TestPlaintextServer covers §9 case 43 for a server that doesn't speak TLS, such as a plain LMTP port under
+// implicit TLS: it's a policy failure (design §5.1), not an unreachable server.
+func TestPlaintextServer(t *testing.T) {
 	t.Parallel()
-	groups := []tls.CurveID{tls.X25519MLKEM768}
-	tests := []struct {
-		cs   tls.ConnectionState
-		want error
-	}{
-		{tls.ConnectionState{Version: tls.VersionTLS13, CurveID: tls.X25519MLKEM768}, nil},
-		{tls.ConnectionState{Version: tls.VersionTLS13, CurveID: tls.X25519}, errNegotiated},
-		{tls.ConnectionState{Version: tls.VersionTLS13, CurveID: tls.SecP256r1MLKEM768}, errNegotiated},
-		{tls.ConnectionState{Version: tls.VersionTLS12, CurveID: tls.X25519MLKEM768}, errNegotiated},
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range tests {
-		if err := checkState(tc.cs, groups); !errors.Is(err, tc.want) {
-			t.Errorf("checkState(%x, %v) = %v, want %v", tc.cs.Version, tc.cs.CurveID, err, tc.want)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
 		}
+		defer func() { _ = c.Close() }()
+		_, _ = c.Write([]byte("220 lmtp.example.net ready\r\n"))
+		// Read until the client hangs up: closing with its ClientHello unread could reset the connection
+		// before it reads the greeting.
+		_, _ = io.Copy(io.Discard, c)
+	})
+	defer wg.Wait()
+	defer func() { _ = ln.Close() }()
+
+	c := newClient(t, lmtpfake.New(t, lmtpfake.Script{}), func(c *Config) { c.Addr, c.Dial = ln.Addr().String(), nil })
+	d := c.Deliver(t.Context(), message(t, body, "a@example.com"))
+	checkResults(t, d, temp(ReasonTLSPolicy, StageConnect, 0, Enhanced{}))
+	if d.Group != 0 || d.Committed {
+		t.Errorf("delivery %+v", d)
 	}
-	if r := handshakeReason(errNegotiated); r != ReasonTLSPolicy {
-		t.Errorf("handshakeReason(errNegotiated) = %v", r)
-	}
-	for err, want := range map[error]Reason{
-		tls.AlertError(40): ReasonTLSPolicy,
-		tls.AlertError(80): ReasonConnection,
-		&net.OpError{Op: "remote error", Err: tls.AlertError(71)}: ReasonTLSPolicy,
-		&net.OpError{Op: "remote error", Err: tls.AlertError(80)}: ReasonConnection,
-		&net.OpError{Op: "read", Err: tls.AlertError(40)}:         ReasonTLSPolicy,
-		&net.OpError{Op: "read", Err: errNoStartTLS}:              ReasonConnection,
-		&net.OpError{Op: "remote error"}:                          ReasonConnection,
+}
+
+func TestHandshakeReason(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		want Reason
+	}{
+		{pqtls.ErrNegotiated, ReasonTLSPolicy},
+		{tls.RecordHeaderError{Msg: "not TLS"}, ReasonTLSPolicy},
+		{tls.AlertError(40), ReasonTLSPolicy},
+		{tls.AlertError(80), ReasonConnection},
+		{&net.OpError{Op: "remote error", Err: tls.AlertError(71)}, ReasonTLSPolicy},
+		{&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, ReasonTLSVerify},
+		{&net.OpError{Op: "read", Err: errNoStartTLS}, ReasonConnection},
 	} {
-		if r := handshakeReason(err); r != want {
-			t.Errorf("handshakeReason(%v) = %v, want %v", err, r, want)
+		if r := handshakeReason(tc.err); r != tc.want {
+			t.Errorf("handshakeReason(%v) = %v, want %v", tc.err, r, tc.want)
 		}
 	}
 }
@@ -213,7 +232,7 @@ func TestNegotiatedGroupChecked(t *testing.T) {
 	srv.Wait()
 	sess := srv.Sessions()[0]
 	checkResults(t, d, temp(ReasonTLSPolicy, StageConnect, 0, Enhanced{}))
-	if sess.Group != tls.X25519MLKEM768 || len(sess.Commands) != 0 || d.Group != 0 || !errors.Is(d.Err, errNegotiated) {
+	if sess.Group != tls.X25519MLKEM768 || len(sess.Commands) != 0 || d.Group != 0 || !errors.Is(d.Err, pqtls.ErrNegotiated) {
 		t.Errorf("server group %v, commands %q, delivery %+v", sess.Group, sess.Commands, d)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bshaw/ses-lmtp-bridge/internal/address"
+	"github.com/bshaw/ses-lmtp-bridge/internal/pqtls"
 	"github.com/bshaw/ses-lmtp-bridge/internal/testutil/lmtpfake"
 )
 
@@ -704,9 +705,9 @@ func TestNew(t *testing.T) {
 		{func(c *Config) { c.DataTimeout = 0 }, ErrConfigTimeouts},
 		{func(c *Config) { c.PostDotTimeout = 0 }, ErrConfigTimeouts},
 		{func(c *Config) { c.MinDataRate = 0 }, ErrConfigTimeouts},
-		{func(c *Config) { c.Groups = []tls.CurveID{tls.X25519} }, errGroup},
-		{func(c *Config) { c.Groups = []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256} }, errGroup},
-		{func(c *Config) { c.Groups = []tls.CurveID{tls.X25519MLKEM768, tls.X25519MLKEM768} }, errGroupRepeat},
+		{func(c *Config) { c.Groups = []tls.CurveID{tls.X25519} }, pqtls.ErrGroup},
+		{func(c *Config) { c.Groups = []tls.CurveID{tls.X25519MLKEM768, tls.CurveP256} }, pqtls.ErrGroup},
+		{func(c *Config) { c.Groups = []tls.CurveID{tls.X25519MLKEM768, tls.X25519MLKEM768} }, pqtls.ErrGroupRepeat},
 	}
 	for i, tc := range tests {
 		cfg := testConfig(srv)

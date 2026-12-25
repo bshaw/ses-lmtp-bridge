@@ -39,7 +39,7 @@ const (
 	ReasonNone           Reason = iota // delivered
 	ReasonInvalidMessage               // the Message failed validation: a bug in the caller
 	ReasonConnection                   // dial, read or write failure, timeout or early EOF
-	ReasonTLSPolicy                    // no TLS 1.3 with an allowed ML-KEM group, or no STARTTLS (invariant 6)
+	ReasonTLSPolicy                    // no TLS, no TLS 1.3 with an allowed ML-KEM group, or no STARTTLS (invariant 6)
 	ReasonTLSVerify                    // the server certificate failed verification
 	ReasonSession                      // greeting, LHLO or STARTTLS refused
 	ReasonProtocol                     // malformed or unexpected reply

@@ -347,9 +347,10 @@ explicit and dependencies stay minimal.
   buffered bytes are an error; the client builds a fresh reader on the TLS connection, sends LHLO again and
   discards the pre-TLS capabilities. There's no plaintext mode and no Unix socket. There's no session cache, so
   every connection runs a full ML-KEM exchange. A received `handshake_failure`, `protocol_version` or
-  `insufficient_security` alert, or a negotiated version or group outside the policy, is `tls_policy`; a
-  certificate that fails verification is `tls_verify`. The client closes the TCP connection without
-  `close_notify`, which LMTP doesn't need and which could block on a server that has stopped reading.
+  `insufficient_security` alert, a negotiated version or group outside the policy, or a server that doesn't speak
+  TLS at all, is `tls_policy` (§5.1); a certificate that fails verification is `tls_verify`. The client closes the
+  TCP connection without `close_notify`, which LMTP doesn't need and which could block on a server that has stopped
+  reading.
 - Connect, command, DATA and post-`.` timeouts are configurable; the DATA deadline is a base plus the declared size
   over a minimum rate.
 - **Conversation:**
