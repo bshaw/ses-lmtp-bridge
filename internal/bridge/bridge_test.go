@@ -589,6 +589,64 @@ func TestDeleteObjectFailures(t *testing.T) {
 	}
 }
 
+// unclearDelete is an object whose first conditional delete returns err, after taking effect or not.
+type unclearDelete struct {
+	*fakeObjects
+	err   error
+	takes bool
+	calls int
+}
+
+func (o *unclearDelete) Delete(ctx context.Context, r objstore.Ref, etag string) error {
+	err := error(nil)
+	if o.calls++; o.calls > 1 || o.takes {
+		err = o.fakeObjects.Delete(ctx, r, etag)
+	}
+	if o.calls == 1 {
+		return o.err
+	}
+	return err
+}
+
+// TestDeleteObjectUnclear checks what the next attempt makes of a delete that failed (design §3.4). One whose
+// answer was lost may have taken effect, so an object that is then gone is done, not object_missing. One that S3
+// refused because the object changed proves nothing about the new object, so losing that one is still reported.
+func TestDeleteObjectUnclear(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		takes   bool // the delete took effect
+		vanish  bool // the object is gone by the next attempt anyway
+		ops     []string
+		missing string
+	}{
+		{"answer lost, deleted", errAWS, true, false, []string{"tags", "delete_message"}, "0"},
+		{"failed, still there", errAWS, false, false, []string{"tags", "head", "tags", "delete_object", "delete_message"}, "0"},
+		{"changed, then gone", objstore.ErrChanged, false, true, []string{"tags", "dlq", "delete_message"}, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, func(e *env) {
+				e.cfg.Objects = &unclearDelete{fakeObjects: e.obj, err: tc.err, takes: tc.takes}
+			})
+			body := note{}.body(t)
+			e.handle(body)
+			first := len(e.rec.list())
+			if tc.vanish {
+				e.obj.mu.Lock()
+				e.obj.missing = true
+				e.obj.mu.Unlock()
+			}
+			e.handle(body)
+			if got := e.rec.list()[first:]; !slices.Equal(got, tc.ops) {
+				t.Errorf("second attempt did %v, want %v", got, tc.ops)
+			}
+			e.wantMetric("seslmtp_objects_missing_total", tc.missing)
+		})
+	}
+}
+
 func TestAWSErrorsAreTemporary(t *testing.T) {
 	t.Parallel()
 	body := note{}.body(t)
