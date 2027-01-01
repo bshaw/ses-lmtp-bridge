@@ -565,6 +565,11 @@ func TestHeldOrUnreadableNotDeleted(t *testing.T) {
 		if e.obj.missing {
 			t.Errorf("%s: object deleted", extra.Key)
 		}
+		want := "0"
+		if extra.Key != progress.KeyHold {
+			want = "1"
+		}
+		e.wantMetric("seslmtp_unreadable_tags_total", want)
 	}
 }
 
