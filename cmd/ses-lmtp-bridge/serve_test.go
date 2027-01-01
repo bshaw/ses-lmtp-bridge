@@ -20,11 +20,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/bshaw/ses-lmtp-bridge/internal/awsclient"
 	"github.com/bshaw/ses-lmtp-bridge/internal/bridge"
 	"github.com/bshaw/ses-lmtp-bridge/internal/config"
+	"github.com/bshaw/ses-lmtp-bridge/internal/lmtp"
 	"github.com/bshaw/ses-lmtp-bridge/internal/objstore"
 	"github.com/bshaw/ses-lmtp-bridge/internal/obs"
 	"github.com/bshaw/ses-lmtp-bridge/internal/progress"
@@ -854,6 +856,58 @@ func TestServeRejectedReply(t *testing.T) {
 	defer h.set.mu.Unlock()
 	if want := testReceived.Add(passingReport.RedriveWindow); len(h.set.dlq) != 1 || !h.set.dlq[0].RedriveBy.Equal(want) {
 		t.Errorf("DLQ %+v, want RedriveBy %v", h.set.dlq, want)
+	}
+	h.checkLogs()
+}
+
+// stalledObject is an object whose body stalls halfway on the first GetObject, as objstore reports it.
+type stalledObject struct {
+	*objects
+	gets int
+}
+
+func (o *stalledObject) Get(ctx context.Context, r objstore.Ref) (*objstore.Object, error) {
+	obj, err := o.objects.Get(ctx, r)
+	if o.gets++; o.gets == 1 {
+		obj.Body = io.NopCloser(io.MultiReader(
+			strings.NewReader(testBody[:len(testBody)/2]), iotest.ErrReader(objstore.ErrStalled)))
+	}
+	return obj, err
+}
+
+// TestStalledBodyRetried covers §9 case 37 from the object to the SQS message, with the real LMTP client: a body
+// that stalls mid-DATA (design §3.5) is never committed, and the message is released, not deleted or sent to the
+// DLQ. The next attempt reads the object again and delivers all of it.
+func TestStalledBodyRetried(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, lmtpfake.Script{}, nil)
+	client, err := lmtp.New(h.cfg.LMTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := &stalledObject{objects: h.obj}
+	b, err := newBridge(h.cfg, client, backend{objects: obj, retention: h.retention}, obs.NewRegistry(),
+		obs.NewLogger(h.logs, h.cfg.LogLevel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Handle(t.Context(), h.src.msgs[0])
+	h.checkOutcome(false, []string{"release"})
+	if tags, err := obj.Tags(t.Context(), objstore.Ref{}); err != nil || len(tags) != 0 {
+		t.Errorf("%d tags after a stall, error %v; want none", len(tags), err)
+	}
+	if !strings.Contains(h.logs.String(), `"stage":"body","reason":"body_read"`) {
+		t.Errorf("logs lack the body read failure:\n%s", h.logs.String())
+	}
+
+	b.Handle(t.Context(), h.src.msgs[0])
+	h.lm.Wait()
+	s := h.lm.Sessions()
+	if len(s) != 2 || !s[1].Committed || string(s[1].Message) != testBody || obj.gets != 2 {
+		t.Errorf("%d GetObject calls, sessions = %+v; want a second, committed delivery of the whole body", obj.gets, s)
+	}
+	if got := h.set.list(); !slices.Equal(got, []string{"release", "delete"}) || !h.obj.wasDeleted() {
+		t.Errorf("settled %v, object deleted = %v", got, h.obj.wasDeleted())
 	}
 	h.checkLogs()
 }
