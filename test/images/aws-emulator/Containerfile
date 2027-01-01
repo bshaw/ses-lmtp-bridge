@@ -20,7 +20,7 @@ ARG BASE_IMAGE=public.ecr.aws/amazonlinux/amazonlinux:2023-minimal@sha256:115cd9
 
 # Declared once here; each stage below takes it with a bare ARG. The testenv-images workflow reads
 # this line to tag the image.
-ARG EMULATOR_VERSION=1.0.1312.1
+ARG EMULATOR_VERSION=1.0.1538.1
 
 FROM ${BASE_IMAGE} AS fetch
 ARG TARGETARCH
