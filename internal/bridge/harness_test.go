@@ -92,17 +92,18 @@ type fakeObjects struct {
 	errQueue
 	rec *rec
 
-	mu          sync.Mutex
-	missing     bool
-	tags        []progress.Tag
-	body        string
-	size        int64 // 0: len(body)
-	etag        string
-	encrypted   bool
-	checksummed bool
-	putTags     [][]progress.Tag
-	deletedWith string
-	onTags      func() // runs on every Tags call, before it answers
+	mu             sync.Mutex
+	missing        bool
+	tags           []progress.Tag
+	body           string
+	size           int64 // 0: len(body)
+	etag           string
+	encrypted      bool
+	checksummed    bool
+	putTags        [][]progress.Tag
+	deletedWith    string
+	opened, closed int    // bodies Get returned, and those closed since
+	onTags         func() // runs on every Tags call, before it answers
 	// afterTags runs once, under the lock, after the first Tags call has answered: an object replaced at
 	// the same key.
 	afterTags func(f *fakeObjects)
@@ -122,11 +123,25 @@ func (f *fakeObjects) Get(ctx context.Context, r objstore.Ref) (*objstore.Object
 	if size == 0 {
 		size = int64(len(f.body))
 	}
+	f.opened++
 	return &objstore.Object{
 		Size: size, ETag: f.etag,
 		Checksummed: f.checksummed,
-		Body:        io.NopCloser(strings.NewReader(f.body)),
+		Body:        fakeBody{strings.NewReader(f.body), f},
 	}, nil
+}
+
+// fakeBody counts its Close. An open body holds an S3 connection.
+type fakeBody struct {
+	io.Reader
+	f *fakeObjects
+}
+
+func (b fakeBody) Close() error {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	b.f.closed++
+	return nil
 }
 
 func (f *fakeObjects) Head(ctx context.Context, r objstore.Ref) (objstore.Info, error) {
@@ -418,6 +433,11 @@ func newEnv(t *testing.T, edit ...func(e *env)) *env {
 	t.Helper()
 	e := buildEnv(t, edit...)
 	t.Cleanup(e.checkPrivacy)
+	t.Cleanup(func() {
+		if e.obj.opened != e.obj.closed {
+			t.Errorf("%d object bodies opened, %d closed", e.obj.opened, e.obj.closed)
+		}
+	})
 	return e
 }
 

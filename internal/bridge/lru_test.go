@@ -38,3 +38,13 @@ func TestEvictionMetrics(t *testing.T) {
 		e.wantMetric(`seslmtp_lru_evictions_total{lost="`+l+`"}`, "1")
 	}
 }
+
+// TestEvictionWired checks that the bridge's own memory holds LRU_SIZE entries and counts what it loses.
+func TestEvictionWired(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(e *env) { e.cfg.LRUSize = 1 })
+	e.handle(note{}.body(t))
+	e.wantMetric(`seslmtp_lru_evictions_total{lost="completed"}`, "0")
+	e.b.memory.update(objstore.Ref{Bucket: testBucket, Key: "other"}, func(*entry) {})
+	e.wantMetric(`seslmtp_lru_evictions_total{lost="completed"}`, "1")
+}
