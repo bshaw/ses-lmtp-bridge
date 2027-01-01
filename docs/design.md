@@ -334,8 +334,8 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
   remainder or a verdict `drop` that writes nothing keeps its own outcome. `seslmtp-hold`
   isn't counted, because it's only written on a conflict: on an object that already has no room for it, a conflict
   always ends in `hold_failed`.
-- A tag write can fail after a successful delivery, so a duplicate remains possible in that narrow window. That's
-  documented; Sieve's `duplicate` extension (RFC 7352) on the LMTP server is the recommended second line of
+- A tag write can fail after a successful delivery, or the server's reply can come too late (§3.5), so a duplicate
+  remains possible. That's documented; Sieve's `duplicate` extension (RFC 7352) on the LMTP server is the recommended second line of
   defence. An external dedupe store was rejected: more infrastructure, and the process is stateless by design.
 
 ### 3.5 LMTP client
@@ -389,9 +389,11 @@ explicit and dependencies stay minimal.
 - **Body reads:** the client checks the context between reads of the S3 stream, including the reads that measure
   an over-declared size, but can't interrupt a read, so the caller bounds them (the `GetObject` context).
 - **Post-`.` timeout:** the client's own reply timeout is part of `POST_DOT_TIMEOUT` (§3.6 step 2), which must
-  also leave time to record the results. The shutdown bound reaches the client as its context ending: the `.` isn't
-  sent once the context has ended, and the context ending (or reaching a deadline) during the write that carries
-  the `.` cuts that write short, so it can't outlast the bound. A cut write counts as committed, with a temporary
+  also leave time to record the results. It covers all the replies together. When it runs out, the recipients still
+  waiting are temporary although the server may have delivered to them, so every retry can add a copy: the usage
+  guide says how to raise it for a slow server. The shutdown bound reaches the client as its context ending: the
+  `.` isn't sent once the context has ended, and the context ending (or reaching a deadline) during the write that
+  carries the `.` cuts that write short, so it can't outlast the bound. A cut write counts as committed, with a temporary
   result: the server may have the `.`. The bridge's handler contexts exist before SIGTERM, so the bound arrives as
   a cancellation, not a deadline (§3.11).
 - **Error text:** results and errors carry codes and fixed messages only. Certificate failures don't quote the
@@ -784,8 +786,9 @@ test/images/           test-only container images (the AWS emulator)
   detail. A last success more than `LIVENESS_WINDOW` in the future (the wall clock stepped back) also fails
   `/healthz`, so a clock step can't hide a dead poller.
 - Metrics, prefix `seslmtp_`: messages received and completed; per-recipient deliveries by result (`delivered`,
-  `temp_failed`, `perm_failed`, `dropped_by_policy`, and `deduped` for indices covered by dedupe, which had no LMTP
-  delivery of their own); DLQ sends by reason; SQS, S3 and LMTP errors by operation or stage; AWS auth errors; TLS
+  `temp_failed`, `perm_failed`, `dropped_by_policy`, and `deduped`, a subset of `delivered`: the indices covered by
+  dedupe, which had no LMTP delivery of their own); DLQ sends by reason; SQS, S3 and LMTP errors by operation or
+  stage; AWS auth errors; TLS
   errors and the negotiated group; message size and delivery duration histograms; SQS message age and receive
   count; verdicts by type and status; last successful poll and delivery timestamps; `config_conflict`,
   `hold_failed`, unreadable-tag, `object_missing` and LRU eviction counters (by what was lost); bodies read
@@ -794,7 +797,7 @@ test/images/           test-only container images (the AWS emulator)
   exported from the start at zero, and an undeclared value is dropped and counted in
   `seslmtp_obs_invalid_label_values_total`. `obs` writes the text format version 0.0.4.
 - The usage guide's [Metrics](usage.md#metrics) section lists the recommended alerts: DLQ depth, oldest message age,
-  `object_missing`, `config_conflict`, TLS policy (AWS and LMTP) and auth errors.
+  `object_missing`, `config_conflict`, LMTP failures after the `.`, TLS policy (AWS and LMTP) and auth errors.
 
 ## 8. Build and release
 
