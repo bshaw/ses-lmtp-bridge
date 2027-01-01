@@ -503,8 +503,8 @@ the verdict's, and under `drop` they're dropped too. The virus verdict is applie
   `DestinationArn` set to the source queue's ARN. A redrive to the original source fails with
   `CouldNotDetermineMessageSource` for messages sent to the DLQ with `SendMessage`, which is how the bridge sends
   them. The tags make a redrive safe: nobody is delivered twice. A redrive resets `ApproximateReceiveCount` on real
-  SQS (checked in #89), so a redriven message gets all its attempts again and its backoff starts over. The AWS
-  Emulator carries the count over instead (`TestIntegrationRedrive` pins this).
+  SQS (checked in #89) and on the AWS Emulator (`TestIntegrationRedrive`), so a redriven message gets all its
+  attempts again and its backoff starts over.
 
 **Reason codes:** `bad_notification`, `unsupported_notification`, `bad_object`, `object_missing`,
 `encrypted_object_unsupported`, `too_large`, `too_many_recipients`, `tag_capacity`, `config_conflict`,

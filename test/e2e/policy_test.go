@@ -153,8 +153,6 @@ func (e *env) release(id string, handle *string) {
 func (e *env) conflictInDLQ(id string) *string {
 	e.t.Helper()
 	t := e.t
-	// This receive counts towards the redriven copy's receives: the emulator carries the count over (design
-	// §3.9), so the bridge sees 2 of maxReceiveCount 3 and has one spare attempt.
 	got, err := e.sqs.ReceiveMessage(t.Context(), &sqs.ReceiveMessageInput{
 		QueueUrl: aws.String(e.dlqURL), WaitTimeSeconds: 2, MessageAttributeNames: []string{"All"},
 	})

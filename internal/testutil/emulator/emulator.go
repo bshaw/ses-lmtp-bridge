@@ -35,7 +35,7 @@ import (
 // and signed, pinned by digest (design §10). SESLMTP_EMULATOR_IMAGE overrides it, for example with
 // a local build.
 // It stays on one line: CI reads it to verify the image's signature.
-const Image = "ghcr.io/bshaw/ses-lmtp-bridge-testenv/aws-emulator:1.0.1312.1@sha256:805a5810b17afbd0d63df91c23a58f6687ba147466c1d58786350339d65b965c"
+const Image = "ghcr.io/bshaw/ses-lmtp-bridge-testenv/aws-emulator:1.0.1538.1@sha256:774df06ec60b3638fa55c3be58492051072ec1fbcc9c0164b9cadc79bd4d6032"
 
 const (
 	port = 9297
