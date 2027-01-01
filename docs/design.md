@@ -761,8 +761,10 @@ test/images/           test-only container images (the AWS emulator)
 ```
 
 - `internal/bridge`, `internal/progress` and `internal/mailbox` are owner-reviewed (CODEOWNERS).
-- The main module lists only runtime dependencies, so the SBOM, vulnerability scans and dependency review reflect
-  what ships. Test and tool dependencies live in their own modules.
+- The main module lists only runtime dependencies, with one exception: the SDK's `service/sns`, which only `test/e2e`
+  imports. The binary doesn't contain it, so the released SBOMs don't list it, but vulnerability scans and dependency
+  review of the module do. Linter test code (`scripts/lint-canary`) has its own module, and tools are pinned in
+  scripts and workflows.
 - **Runtime dependencies (target):** `aws-sdk-go-v2` (`config`, `credentials`, `service/sqs`, `service/s3` and their
   internal modules) and `smithy-go` (owner-approved 2026-12-14, imported only by `awsclient`, `objstore` and
   `queue`), `go.yaml.in/yaml/v4` (owner-approved 2026-12-14), and `golang.org/x/net/idna` only if needed
