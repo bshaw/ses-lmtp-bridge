@@ -28,7 +28,7 @@ import (
 )
 
 // Image is Dovecot's own image, pinned by digest. SESLMTP_DOVECOT_IMAGE overrides it.
-const Image = "docker.io/dovecot/dovecot:2.4.5@sha256:2564985c2ab4ed7e6390256ce6ecbe771c9a346241bc9e56f7d10585c7b51aa4"
+const Image = "docker.io/dovecot/dovecot:2.4.5@sha256:9d18926dae1304cc7daff288c62bb85dbb438375bfa52ee025c47d6eed1863bd"
 
 // ServerName is the name in the server certificate.
 const ServerName = "dovecot.example.net"
