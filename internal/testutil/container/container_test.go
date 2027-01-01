@@ -14,6 +14,7 @@ import (
 func TestLaunchPortTaken(t *testing.T) {
 	t.Parallel()
 	inUse := errors.New("rootlessport listen tcp 127.0.0.1:40113: bind: address already in use")
+	pasta := errors.New("pasta failed with exit code 1:\nListen failed for HOST TCP port 127.0.0.1/32861: Address already in use")
 	other := errors.New("no such image")
 	for _, tt := range []struct {
 		name    string
@@ -26,6 +27,7 @@ func TestLaunchPortTaken(t *testing.T) {
 		{"taken twice", inUse, 2, nil, []string{
 			"create", "start 1", "rm 1", "create", "start 2", "rm 2", "create", "start 3",
 		}},
+		{"taken once, pasta", pasta, 1, nil, []string{"create", "start 1", "rm 1", "create", "start 2"}},
 		{"always taken", inUse, 99, inUse, []string{
 			"create", "start 1", "rm 1", "create", "start 2", "rm 2", "create", "start 3", "rm 3",
 			"create", "start 4", "rm 4", "create", "start 5",

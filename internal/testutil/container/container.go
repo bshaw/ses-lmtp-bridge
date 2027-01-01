@@ -139,7 +139,7 @@ func (c *Container) launch(cli func(args ...string) ([]byte, error), args []stri
 			c.copyIn(files)
 		}
 		_, err = cli("start", c.id)
-		if err == nil || attempt == launchAttempts || !strings.Contains(err.Error(), "address already in use") {
+		if err == nil || attempt == launchAttempts || !portTaken(err) {
 			return err
 		}
 		c.t.Logf("container: host port taken before the start, attempt %d of %d", attempt, launchAttempts)
@@ -148,6 +148,12 @@ func (c *Container) launch(cli func(args ...string) ([]byte, error), args []stri
 		}
 		c.id = ""
 	}
+}
+
+// portTaken reports whether a start failed because a host port is in use. rootlessport and docker write the system
+// error in lower case, pasta with a capital.
+func portTaken(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "address already in use")
 }
 
 // Addr is the 127.0.0.1 host address that publishes the container's TCP port.
