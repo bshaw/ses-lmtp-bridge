@@ -387,7 +387,14 @@ explicit and dependencies stay minimal.
   the server doesn't advertise it, that recipient fails permanently (`smtputf8_unsupported`), and a non-ASCII
   sender fails every recipient that way.
 - **Body reads:** the client checks the context between reads of the S3 stream, including the reads that measure
-  an over-declared size, but can't interrupt a read, so the caller bounds them (the `GetObject` context).
+  an over-declared size, but can't interrupt a read, so `objstore` bounds them: when S3 sends nothing for 1
+  minute, before the headers (the SDK's retries included) or during one read of the body, the request ends and the
+  message is retried. It shows as an AWS `network` error before the headers, and as an LMTP failure with reason
+  `body_read` after them. Otherwise a connection that goes silent would hold a worker and the object's lock until
+  the 12-hour limit (§3.1), with heartbeats keeping `/healthz` passing. The time between reads doesn't count, so a
+  slow LMTP server never causes it. The SDK's own read timeout doesn't help: by default it's off, and it exempts
+  S3. Setting one this short on the shared HTTP client isn't an option either, because it also runs while a pooled
+  connection is idle, so it could cut off a later long poll.
 - **Post-`.` timeout:** the client's own reply timeout is part of `POST_DOT_TIMEOUT` (§3.6 step 2), which must
   also leave time to record the results. The shutdown bound reaches the client as its context ending: the `.` isn't
   sent once the context has ended, and the context ending (or reaching a deadline) during the write that carries

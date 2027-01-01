@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -50,7 +51,14 @@ var (
 	// ErrEncrypted means Get found an object SES encrypted on the client side (design §2.2): DLQ
 	// encrypted_object_unsupported. Get closes the body, so ciphertext can't reach LMTP.
 	ErrEncrypted = errors.New("objstore: object is client-side encrypted")
+	// ErrStalled means S3 sent nothing for StallTimeout while Get or a Body read waited for it. It counts as a
+	// deadline, so awsclient classes it as a network error: temporary.
+	ErrStalled = fmt.Errorf("objstore: S3 stopped sending: %w", context.DeadlineExceeded)
 )
+
+// StallTimeout is how long Get waits for the object's headers, the SDK's retries included, and how long one
+// read of its body waits for data (design §3.5).
+const StallTimeout = time.Minute
 
 // Ref names an object. Keys are a prefix and an SES message ID (design §2.2), never an address.
 type Ref struct {
@@ -92,11 +100,18 @@ func New(api API) *Store { return &Store{api: api} }
 // It always asks for checksum validation rather than relying on the client's ResponseChecksumValidation,
 // which only config.LoadDefaultConfig sets: when S3 returns a full-object checksum, the SDK checks the body
 // against it and a mismatch is a Read error. An object stored without a checksum isn't validated.
+//
+// A connection that goes silent, before the headers or during the body, fails with ErrStalled. Time the caller
+// spends between reads doesn't count, so a slow LMTP server can't cause it.
 func (s *Store) Get(ctx context.Context, r Ref) (*Object, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	w := &watchdog{ctx: ctx, cancel: cancel}
+	t := w.start()
 	out, err := s.api.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: &r.Bucket, Key: &r.Key, ChecksumMode: types.ChecksumModeEnabled,
 	})
-	if err != nil {
+	if err = w.stop(t, err); err != nil {
+		cancel(nil)
 		return nil, wrap("GetObject", err)
 	}
 	i, err := info(out.ContentLength, out.ETag, out.Metadata, out.MissingMeta)
@@ -105,9 +120,51 @@ func (s *Store) Get(ctx context.Context, r Ref) (*Object, error) {
 	}
 	if err != nil {
 		_ = out.Body.Close() // Nothing was read; a close error changes nothing.
+		cancel(nil)
 		return nil, err
 	}
-	return &Object{Info: i, Checksummed: validated(out), Body: out.Body}, nil
+	return &Object{Info: i, Checksummed: validated(out), Body: &watchedBody{rc: out.Body, w: w}}, nil
+}
+
+// watchdog ends a request's context when one wait for S3 lasts longer than StallTimeout.
+type watchdog struct {
+	ctx    context.Context //nolint:containedctx // The request's own context, which also covers its body.
+	cancel context.CancelCauseFunc
+}
+
+// start begins one wait for S3, which stop must end.
+func (w *watchdog) start() *time.Timer {
+	return time.AfterFunc(StallTimeout, func() { w.cancel(ErrStalled) })
+}
+
+// stop ends the wait that t times and returns its error. After a stall that is ErrStalled alone: the SDK's
+// would say the request was canceled, which means shutdown to the bridge.
+func (w *watchdog) stop(t *time.Timer, err error) error {
+	t.Stop()
+	if err != nil && errors.Is(context.Cause(w.ctx), ErrStalled) {
+		return ErrStalled
+	}
+	return err
+}
+
+// watchedBody is an object's body whose every read is watched. Read errors pass through as they are: only a
+// bare io.EOF ends a message (design §3.6 step 1).
+type watchedBody struct {
+	rc io.ReadCloser
+	w  *watchdog
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	t := b.w.start()
+	n, err := b.rc.Read(p)
+	return n, b.w.stop(t, err)
+}
+
+// Close ends the request's context only after closing the body, so that net/http can drain a short unread body
+// and keep the connection.
+func (b *watchedBody) Close() error {
+	defer b.w.cancel(nil)
+	return b.rc.Close() //nolint:wrapcheck // The caller sees the SDK body's own error, as without the watchdog.
 }
 
 // Head describes an object without reading it.
