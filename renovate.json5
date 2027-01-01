@@ -58,6 +58,9 @@
     schedule: ['at any time'],
     minimumReleaseAge: null,
   },
+  // Schedules below are whole days, never a few hours: the hosted app may check a repository only once a day (until
+  // a Renovate PR has merged, or after a failed run), and at best every 4 hours
+  // (https://docs.renovatebot.com/mend-hosted/job-scheduling/).
   packageRules: [
     {
       // 0.x minors can break, so only stable versions automerge (as in :automergeStableNonMajor).
@@ -73,12 +76,12 @@
       // Workflow pins are gate files (owner approval), so batch them monthly.
       matchManagers: ['github-actions'],
       groupName: 'GitHub Actions',
-      schedule: ['* 0-3 1 * *'],
+      schedule: ['* * 1-3 * *'],
     },
     {
       matchPackageNames: ['github.com/aws/aws-sdk-go-v2{/,}**', 'github.com/aws/smithy-go{/,}**'],
       groupName: 'aws-sdk-go-v2',
-      schedule: ['* 0-3 * * 1'],
+      schedule: ['* * * * 1'],
       // SDK minors have changed behaviour the invariants depend on (S3 checksum defaults):
       // the owner reads the release notes first.
       automerge: false,
@@ -112,7 +115,7 @@
       matchDepNames: ['gcr.io/distroless/static-debian13'],
       semanticCommitType: 'fix',
       commitMessageTopic: 'base image',
-      schedule: ['* 0-3 * * 1'],
+      schedule: ['* * * * 1'],
     },
     {
       // Upstream rebuilds this tag often, so look only in the first week of each month: a rebuild is held for its
@@ -121,7 +124,7 @@
       matchManagers: ['custom.regex'],
       matchDepNames: ['docker.io/dovecot/dovecot'],
       commitMessageTopic: 'dovecot image',
-      schedule: ['* 0-3 1-7 * *'],
+      schedule: ['* * 1-7 * *'],
     },
     {
       // The docs name the Dovecot version, so a person updates them with it.
@@ -148,7 +151,7 @@
       matchManagers: ['custom.regex'],
       matchDepNames: ['aws-emulator'],
       commitMessageTopic: 'emulator',
-      schedule: ['* 0-3 1 * *'],
+      schedule: ['* * 1-3 * *'],
       automerge: false,
     },
     {
@@ -160,7 +163,7 @@
       matchUpdateTypes: ['digest'],
       minimumReleaseAgeBehaviour: 'timestamp-optional',
       commitMessageTopic: 'amazon linux',
-      schedule: ['* 0-3 1 * *'],
+      schedule: ['* * 1-3 * *'],
       automerge: false,
     },
   ],
