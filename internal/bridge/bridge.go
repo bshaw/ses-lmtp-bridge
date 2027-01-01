@@ -610,15 +610,27 @@ func (a *attempt) complete(ctx context.Context, newly progress.Set) {
 	case !retain:
 		err := a.b.cfg.Objects.Delete(ctx, a.ref, a.etag)
 		if err != nil && !errors.Is(err, objstore.ErrNoSuchKey) {
+			// Without an answer, the delete may still have taken effect: then the next attempt finds the object
+			// gone, which isn't a loss. After ErrChanged the key may hold an object this message didn't complete, so
+			// losing that one is still reported.
+			if !errors.Is(err, objstore.ErrChanged) {
+				a.rememberCompleted()
+			}
 			a.awsError(ctx, opDeleteObject, err)
 			a.release(ctx)
 			return
 		}
 	}
-	a.b.memory.update(a.ref, func(e *entry) { e.h8, e.completed = a.h8, true })
+	a.rememberCompleted()
 	if a.deleteMessage(ctx) {
 		a.b.cfg.Metrics.finished.Inc(outcomeCompleted)
 	}
+}
+
+// rememberCompleted records that every index is delivered and tagged, or dropped by policy, so that finding the
+// object gone later counts as done (design §3.4).
+func (a *attempt) rememberCompleted() {
+	a.b.memory.update(a.ref, func(e *entry) { e.h8, e.completed = a.h8, true })
 }
 
 // objectError handles a failed S3 call before delivery: NoSuchKey follows its rule, anything else is

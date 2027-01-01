@@ -312,9 +312,11 @@ deleted". Per-recipient progress therefore lives on the S3 object itself.
   (same effect as a restart), an `exactSize` (the next attempt measures again) or a `dlqSent` (the remainder can be
   sent to the DLQ again).
   - `NoSuchKey` counts as already done **only** if the entry has `completed` and the same h8. A different h8 is
-    `config_conflict`. No entry, or no `completed`, is `object_missing` (possible data loss: high-severity metric,
-    DLQ). After a restart this can be a false alarm for an object that was in fact delivered and deleted; the
-    alert text says to check the mailbox.
+    `config_conflict`. `completed` is set once the object is deleted (or kept, when it's retained or held), and
+    also when a delete fails with anything but "changed" (§3.7), because a delete whose answer was lost may have
+    taken effect. After "changed", the key may hold another object, so its loss is still reported. No entry, or no
+    `completed`, is `object_missing` (possible data loss: high-severity metric, DLQ). After a restart this can be
+    a false alarm for an object that was in fact delivered and deleted; the alert text says to check the mailbox.
   - `dlqSent` records the source SQS `MessageId` after a successful remainder send, so if `DeleteMessage` keeps
     failing, redeliveries of that same SQS message don't flood the DLQ. A redriven message has a new `MessageId`,
     so its remainder is always sent again.
