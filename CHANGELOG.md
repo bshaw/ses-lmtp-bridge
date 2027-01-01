@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.2](https://github.com/bshaw/ses-lmtp-bridge/compare/v0.2.1...v0.2.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update aws-sdk-go-v2 ([#109](https://github.com/bshaw/ses-lmtp-bridge/issues/109)) ([05919a0](https://github.com/bshaw/ses-lmtp-bridge/commit/05919a03082411f6276814556598cf986d15c54e))
+* end stalled s3 object reads ([#110](https://github.com/bshaw/ses-lmtp-bridge/issues/110)) ([2dd54f4](https://github.com/bshaw/ses-lmtp-bridge/commit/2dd54f462d88c46be92f172e12cecd9d9a118176))
+* trust deletes whose reply was lost ([#113](https://github.com/bshaw/ses-lmtp-bridge/issues/113)) ([1c66553](https://github.com/bshaw/ses-lmtp-bridge/commit/1c6655331ef2afb33635af0e326875b5eaeddf55))
+
 ## [0.2.1](https://github.com/bshaw/ses-lmtp-bridge/compare/v0.2.0...v0.2.1) (2026-12-25)
 
 
