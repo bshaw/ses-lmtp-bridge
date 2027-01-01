@@ -199,8 +199,12 @@ Two Dovecot settings are worth knowing:
 - Quota: Dovecot answers an over-quota delivery with `552 5.2.2` by default. The bridge treats that as temporary
   (`QUOTA_POLICY=temporary`), so the message waits in the queue until there's room or it reaches the DLQ. With
   Dovecot's `quota_full_tempfail = yes` the reply is `452 4.2.2`, temporary whatever the bridge's setting.
-- Duplicates: a narrow window remains where a delivery succeeds but recording it fails, so a retry delivers it
-  again. Sieve's `duplicate` extension (RFC 7352) on the server is the recommended second line of defence.
+- Duplicates: a delivery that succeeds but isn't recorded is delivered again by the retry. That happens when the
+  bridge crashes or can't write the tag in between, and when the server takes longer than `LMTP_POST_DOT_TIMEOUT`
+  (10 s) to answer after the message: it may have stored the mail, but the bridge can't know. A server that is
+  always that slow for a message gets another copy on every retry, so raise the timeout if yours can be (see
+  [What failures look like](#what-failures-look-like)). Sieve's `duplicate` extension (RFC 7352) on the server is the
+  recommended second line of defence.
 
 ## Mailbox map
 
@@ -553,7 +557,7 @@ most:
 |---|---|---|
 | `seslmtp_messages_received_total` | | Messages received. |
 | `seslmtp_messages_finished_total` | `outcome`: `completed`, `dead_lettered`, `retry`, `confirmation`, `setup` | What happened to each. The last two carry no mail: an SNS subscription confirmation and SES's [setup notification](#ses-receipt-rule). |
-| `seslmtp_recipients_total` | `result`: `delivered`, `deduped`, `temp_failed`, `perm_failed`, `dropped_by_policy` | Per-recipient results. |
+| `seslmtp_recipients_total` | `result`: `delivered`, `deduped`, `temp_failed`, `perm_failed`, `dropped_by_policy` | Per-recipient results. `deduped` counts again, out of `delivered`, the recipients covered by another one's delivery, so leave it out of a total. |
 | `seslmtp_dlq_sends_total` | `reason` | Messages the bridge sent to the DLQ. |
 | `seslmtp_lmtp_failures_total` | `stage`, `reason` | LMTP transactions that failed for every remaining recipient. |
 | `seslmtp_lmtp_tls_groups_total` | `group` | Negotiated LMTP key exchange. |
@@ -573,7 +577,7 @@ evictions, unvalidated bodies and build info.
 Recommended alerts: DLQ depth above zero (`ApproximateNumberOfMessagesVisible` on the DLQ, from CloudWatch), the
 source queue's oldest message age, any increase in `seslmtp_objects_missing_total` or
 `seslmtp_config_conflicts_total`, `seslmtp_lmtp_failures_total{reason="tls_policy"}` or `{reason="tls_verify"}`,
-and AWS `auth` or `tls_policy` errors.
+`seslmtp_lmtp_failures_total{stage="dot"}` (possible duplicates), and AWS `auth` or `tls_policy` errors.
 
 ### How a message is handled
 
@@ -605,7 +609,8 @@ A crash at any point can duplicate a delivery or a DLQ entry, never lose one.
 | `AWS connection refused by the post-quantum TLS policy` | A proxy or endpoint without ML-KEM, or a TLS-intercepting proxy | Use a CONNECT proxy, or no proxy. |
 | `LMTP transaction ended early`, `reason` `tls_policy` | The LMTP server can't negotiate ML-KEM, `LMTP_ADDR` is a port that doesn't speak TLS, or, with `LMTP_TLS_MODE=starttls`, the server doesn't offer STARTTLS | Upgrade OpenSSL to 3.5+, set `ssl_curve_list` for LMTP ([Dovecot example](#dovecot-example)). For a plaintext port, use the LMTPS port, or `LMTP_TLS_MODE=starttls` if the server offers STARTTLS. Mail waits in SQS. |
 | Same, `reason` `tls_verify` | Certificate doesn't verify | Check `LMTP_TLS_CA_FILE` and `LMTP_TLS_SERVER_NAME`. |
-| Same, `reason` `connection` | Server unreachable | Check the network path. Mail waits in SQS. |
+| Same, `reason` `connection`, `committed` `false` | Server unreachable, or the connection broke before the message was complete | Check the network path. Mail waits in SQS. |
+| Same, `reason` `connection`, `stage` `dot`, `committed` `true` | The server probably has the whole message but didn't answer for every recipient within `LMTP_POST_DOT_TIMEOUT`, or the connection broke first. It may have delivered, and each retry can deliver another copy | Find out why the server is slow (storage, Sieve scripts). If it needs longer, raise `LMTP_POST_DOT_TIMEOUT`, `POST_DOT_TIMEOUT` to at least twice that, and the [grace period](#shutdown) to match. |
 | `message sent to the DLQ`, `reason` `unknown_recipient` | The map doesn't list a recipient SES accepted | Fix the map or the receipt rule, restart, redrive. |
 | `reason` `rcpt_rejected` | The LMTP server has no such user | Create the user or fix the map, redrive. |
 | `reason` `bad_notification` or `unsupported_notification` | A notification the bridge can't parse, or one for another bucket, prefix or topic | Check `S3_BUCKET`, `S3_KEY_PREFIX`, `SNS_TOPIC_ARN` and the rule. Please report any you can't explain. |
