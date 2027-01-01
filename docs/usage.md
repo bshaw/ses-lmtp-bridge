@@ -45,7 +45,13 @@ Its one listening port serves `/metrics`, `/healthz` and `/readyz` and belongs o
      "postmaster@example.com": "alice@example.com"
    ```
 
-3. Write the settings to an environment file. Keep it private: it holds the AWS key in this example.
+3. Write the settings to an environment file. It holds the AWS key in this example, so create it readable only by
+   the user who runs podman, before the key goes in:
+
+   ```sh
+   # Empties an existing file. For rootless podman, run it as: sudo install -o "$USER" -m 0600 ...
+   install -m 0600 /dev/null /etc/seslmtp/bridge.env
+   ```
 
    ```sh
    # /etc/seslmtp/bridge.env
@@ -80,7 +86,8 @@ Its one listening port serves `/metrics`, `/healthz` and `/readyz` and belongs o
    ```
 
    The image runs as UID 65532 with no shell, so the mounted files must be readable by that user (mode 0644 is
-   simplest; the map and the CA aren't secret). On SELinux hosts, add `,z` to each volume's options (`:ro,z`).
+   simplest; the map and the CA aren't secret). `bridge.env` isn't mounted (podman reads it itself), so it stays
+   0600. On SELinux hosts, add `,z` to each volume's options (`:ro,z`).
    `--read-only-tmpfs=false` stops podman mounting writable tmpfs directories: the bridge writes nothing to disk.
    `--stop-timeout 60` gives a delivery in progress time to finish on `podman stop` ([Shutdown](#shutdown)).
    `/readyz` answers only once start-up has read the queues, which takes a few seconds.
