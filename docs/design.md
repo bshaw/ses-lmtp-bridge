@@ -899,7 +899,7 @@ case without one. Numbers are stable: new cases are appended.
 | 15 | Malformed MIME, binary garbage, NULs | Delivered byte for byte after CRLF and dot handling |
 | 16 | Bare LF, a line starting with `.`, no trailing newline | Correct CRLF, dot-stuffing and terminator |
 | 17 | `NoSuchKey` without a completion marker | DLQ `object_missing` and a high-severity metric |
-| 18 | S3 `AccessDenied` or KMS denied | Temporary, loud log, auth metric; unhealthy if persistent |
+| 18 | S3 `AccessDenied` or KMS denied | Temporary, loud log, auth metric and alert; `/healthz` unaffected, even if persistent |
 | 19 | SES client-side-encrypted object | DLQ `encrypted_object_unsupported` |
 | 20 | SNS envelope and raw delivery | Both parsed |
 | 21 | SNS `SubscriptionConfirmation` | Counted, deleted, never followed |
