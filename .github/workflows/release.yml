@@ -34,7 +34,7 @@ env:
 jobs:
   release-pr:
     name: release-pr
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     # A newer push supersedes an older run of this job.
     concurrency:
@@ -71,7 +71,7 @@ jobs:
       group: release-build
       cancel-in-progress: false
     if: "startsWith(github.event.head_commit.message, 'chore(main): release ')"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read # check out the code
@@ -141,7 +141,7 @@ jobs:
       group: release-reproduce
       cancel-in-progress: false
     if: "startsWith(github.event.head_commit.message, 'chore(main): release ')"
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     permissions:
       contents: read # check out the code
@@ -182,7 +182,7 @@ jobs:
       cancel-in-progress: false
     needs: [build, reproduce]
     if: "startsWith(github.event.head_commit.message, 'chore(main): release ')"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -203,7 +203,7 @@ jobs:
     # The tag can never be moved or deleted, so it waits for both builds to pass and agree.
     needs: [compare]
     if: "startsWith(github.event.head_commit.message, 'chore(main): release ')"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     # Limited to main; waits for the owner's approval. Holds the release App's key.
     environment: release
