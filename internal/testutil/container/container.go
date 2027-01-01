@@ -111,19 +111,49 @@ func Start(tb testing.TB, s Spec) *Container {
 	args = append(args, s.Options...)
 	args = append(args, s.Image)
 	args = append(args, s.Args...)
-	out, err := runEnv(engine, nil, env, args...)
-	if err != nil {
-		tb.Fatalf("container: create %s: %v", s.Image, err)
-	}
-	c := &Container{t: tb, engine: engine, id: strings.TrimSpace(string(out))}
+	c := &Container{t: tb, engine: engine}
 	tb.Cleanup(c.remove)
-	if len(s.Files) > 0 {
-		c.copyIn(s.Files)
-	}
-	if _, err := run(engine, nil, "start", c.id); err != nil {
+	cli := func(args ...string) ([]byte, error) { return runEnv(engine, nil, env, args...) }
+	if err := c.launch(cli, args, s.Files); err != nil {
 		tb.Fatalf("container: start %s: %v", s.Image, err)
 	}
 	return c
+}
+
+// launchAttempts is how many containers launch creates, at most, before it gives up on finding a free host port.
+const launchAttempts = 5
+
+// launch creates the container with args, copies the files in and starts it. cli runs every engine command but the
+// copy. Podman picks the free host ports when it creates the container but binds them only when it starts it, so
+// another process can take one in between. The container keeps its ports, so launch then replaces it with a new
+// one. Any other error is final.
+func (c *Container) launch(cli func(args ...string) ([]byte, error), args []string, files []File) error {
+	c.t.Helper()
+	for attempt := 1; ; attempt++ {
+		out, err := cli(args...)
+		if err != nil {
+			return err
+		}
+		c.id = strings.TrimSpace(string(out))
+		if len(files) > 0 {
+			c.copyIn(files)
+		}
+		_, err = cli("start", c.id)
+		if err == nil || attempt == launchAttempts || !portTaken(err) {
+			return err
+		}
+		c.t.Logf("container: host port taken before the start, attempt %d of %d", attempt, launchAttempts)
+		if _, err := cli("rm", "--force", "--volumes", c.id); err != nil {
+			return err
+		}
+		c.id = ""
+	}
+}
+
+// portTaken reports whether a start failed because a host port is in use. rootlessport and docker write the system
+// error in lower case, pasta with a capital.
+func portTaken(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "address already in use")
 }
 
 // Addr is the 127.0.0.1 host address that publishes the container's TCP port.
@@ -300,6 +330,9 @@ func (c *Container) copyIn(files []File) {
 }
 
 func (c *Container) remove() {
+	if c.id == "" {
+		return // never created
+	}
 	if c.t.Failed() {
 		c.t.Logf("container %s logs:\n%s", c.id, c.Logs())
 	}
