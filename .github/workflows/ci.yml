@@ -18,7 +18,7 @@ concurrency:
 jobs:
   lint-workflows:
     name: lint-workflows
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read # check out or read the code
@@ -45,7 +45,7 @@ jobs:
 
   lint-shell:
     name: lint-shell
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read # check out or read the code
@@ -63,7 +63,7 @@ jobs:
 
   go-policy:
     name: go-policy
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read # check out the code
@@ -236,7 +236,7 @@ jobs:
   pr-title:
     name: pr-title
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       pull-requests: read # read the PR title
@@ -271,7 +271,7 @@ jobs:
   dependency-review:
     name: dependency-review
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read # read the dependency diff
@@ -290,7 +290,7 @@ jobs:
     name: ci-ok
     if: always()
     needs: [lint-workflows, lint-shell, go-policy, go, integration, e2e, pr-title, dependency-review]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:

@@ -85,7 +85,7 @@ jobs:
     name: publish
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read # check out the code
