@@ -79,6 +79,12 @@
       schedule: ['* * 1-3 * *'],
     },
     {
+      // On its own in the group, an action's PR title names the action. This one's is over the 50 characters CI allows.
+      matchManagers: ['github-actions'],
+      matchDepNames: ['zizmorcore/zizmor-action'],
+      commitMessageTopic: 'zizmor action',
+    },
+    {
       matchPackageNames: ['github.com/aws/aws-sdk-go-v2{/,}**', 'github.com/aws/smithy-go{/,}**'],
       groupName: 'aws-sdk-go-v2',
       schedule: ['* * * * 1'],
